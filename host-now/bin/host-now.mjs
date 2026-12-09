@@ -59,6 +59,20 @@ async function ensureDomainHere() {
   };
 }
 
+// Is a deployed hostname answering? Used only to decide whether a deploy is finished.
+function reachable(target) {
+  return new Promise((resolve) => {
+    const u = new URL(target);
+    const req = request({
+      hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search,
+      method: 'GET', agent, timeout: 15_000,
+    }, (r) => { r.resume(); resolve(r.statusCode === 200); });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(false));
+    req.end();
+  });
+}
+
 async function call(method, path, body, key) {
   // A fresh TLS handshake to this origin stalls about a third of the time (measured: 7 of 20
   // connections over 2s, worst 17s). Reusing one connection turns those stalls into a warm request.
@@ -145,13 +159,51 @@ switch (cmd) {
     break;
   }
   case 'web': {
-    // Kept as an explicit refusal rather than deleted: an agent that remembers `web` from an
-    // older skill must be told why it cannot work, not handed a generic "unknown command".
-    const k = keySource();
-    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
-    die(EXIT.buildFailed, 'no_server_support',
-      'server deploys are not implemented: nothing is built and nothing runs',
-      'publish a built static directory instead: host-now publish <name> ./dist');
+    // Deploy a repository as a running container. The server clones and builds it; nothing is
+    // uploaded and no image is pushed, so there is no registry step to get wrong.
+    const src = keySource();
+    if (!src) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const key = src.key;
+    const name = args[1];
+    const repo = args[2];
+    if (!name || !repo) die(EXIT.buildFailed, 'bad_args',
+      'usage: host-now web <name> <owner/repo> [--db] [--port N] [--env KEY=VALUE]',
+      'host-now web my-api owner/repo --db');
+    const body = { name, kind: 'server', repo };
+    if (flag('--db')) body.db = true;
+    if (val('--port')) body.port = Number(val('--port'));
+    const envPairs = [];
+    args.forEach((a, n) => { if (a === '--env' && args[n + 1]) envPairs.push(args[n + 1]); });
+    if (envPairs.length) {
+      body.env = {};
+      for (const pair of envPairs) {
+        const at = pair.indexOf('=');
+        if (at < 1) die(EXIT.buildFailed, 'bad_args', `--env expects KEY=VALUE, got ${pair}`, 'host-now web my-api owner/repo --env A=1');
+        body.env[pair.slice(0, at)] = pair.slice(at + 1);
+      }
+    }
+    const made = await call('POST', '/sites', body, key);
+    if (!made.site) die(EXIT.buildFailed, made.code ?? 'deploy_failed', made.message ?? 'deploy failed', made.next ?? 'host-now status');
+    // 201 is not a deploy. It is a deploy when the hostname answers.
+    const url = made.deploy?.url ?? made.site.url;
+    let live = false;
+    for (let attempt = 0; attempt < 20 && !live; attempt += 1) {
+      await new Promise((r) => setTimeout(r, 6000));
+      // Probe the deployed site itself, not our API. `call()` talks to the control plane and
+      // its /health is an operator route, so asking it here answered master_required instead
+      // of checking the thing that was just deployed.
+      live = await reachable(url + '/health') || await reachable(url + '/');
+    }
+    const db = made.deploy?.db ?? null;
+    out(
+      `  site    ${made.site.name} (${made.site.kind})\n`
+      + `  url     ${url}\n`
+      + (db ? `  db      ${db.database} on ${db.containerHost}:${db.port}\n  db url  ${db.internalUrl}\n  note    ${db.externalNote}\n` : '')
+      + (made.site.env ? `  env     ${Object.keys(made.site.env).join(', ')} (values not shown)\n` : '')
+      + `  status  ${live ? 'live (200)' : 'NOT answering yet'}`,
+      { ...made, live, url },
+    );
+    if (!live) die(EXIT.buildFailed, 'not_live', `${url} did not answer 200 within two minutes`, 'host-now status; check the build log on the origin');
     break;
   }
   case 'publish': {
@@ -245,6 +297,23 @@ switch (cmd) {
     out(`${site.name} -> ${site.state}  (volume kept)`, site);
     break;
   }
+  case 'down': {
+    // stop keeps the container and the volume so a site can be turned back on. down is the
+    // destructive one: the record, the container and the database all go.
+    const src = keySource();
+    if (!src) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const name = args[1];
+    if (!name) die(EXIT.notSetUp, 'no_site', 'down needs a site name', 'host-now status');
+    if (!flag('--yes')) {
+      die(EXIT.buildFailed, 'confirm',
+        `down deletes ${name}, its container and its database. Re-run with --yes to confirm.`,
+        `host-now down ${name} --yes`);
+    }
+    const gone = await call('DELETE', `/sites/${name}`, null, src.key);
+    if (gone.code) die(EXIT.buildFailed, gone.code, gone.message ?? 'could not delete', gone.next);
+    out(`${gone.deleted} removed (${gone.kind})`, gone);
+    break;
+  }
   case 'domain': {
     const k = keySource();
     if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
@@ -278,13 +347,18 @@ switch (cmd) {
   connect <key>              same, but pin the key to this project
   whoami                     which workspace, how many sites, key expiry
 
+  web <name> <owner/repo>     deploy a repo as a running container (needs a Dockerfile)
+    --db                        also create a Postgres container; prints its internal URL
+    --port N                    the port the container listens on (default 3000)
+    --env KEY=VALUE             an environment variable (repeatable; values never shown)
   publish <name> [dir]       upload a STATIC site (html/css/js/images)
   domain <name>              attach <name>.host.abslm.nl and issue a certificate
   status                     every site this key can see
   stop <name>                take a site down, keeping its files
+  down <name> --yes          delete the site, its container and its database
 
-${'  '}Server/repo deploys (Dockerfile, any language) are NOT available yet: the API returns a
-${'  '}plan marked state=planned and creates nothing. Publish a build output directory instead.
+  ${'  '}A database is reachable from your application container by its internal URL, not from your
+  ${'  '}laptop: this host accepts only 22/80/443 from outside. A git push does not rebuild.
 
   exit: 0 ok  1 not set up  2 unreachable  3 key rejected  4 failed  5 expired`);
     break;
