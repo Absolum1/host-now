@@ -102,7 +102,7 @@ exactly two shapes and the values are identical:
 | Type | `A` |
 | Name | `@` |
 | IPv4 address | `63.250.54.35` |
-| Proxy status | **DNS only (grey cloud)** |
+| Proxy status | **Proxied (orange cloud)** |
 | TTL | Auto |
 
 **Subdomain**
@@ -112,36 +112,62 @@ exactly two shapes and the values are identical:
 | Type | `A` |
 | Name | `app` |
 | IPv4 address | `63.250.54.35` |
-| Proxy status | **DNS only (grey cloud)** |
+| Proxy status | **Proxied (orange cloud)** |
 | TTL | Auto |
 
-So `@` gives `example.com`, and `app` gives `app.example.com`, both pointing at
-`63.250.54.35`. Substitute your own domain for `example.com`; the shape does not change.
+So `@` gives `example.com`, and `app` gives `app.example.com`, both pointing at `63.250.54.35`.
+Substitute your own domain for `example.com`; the shape does not change.
+
+**Use the orange cloud.** This is not a preference; it is the only setting that works on a zone we
+do not control, and it is what our own working names do NOT need but every customer name does.
+
+Why, measured on this host:
+
+* With the proxy **on**, Cloudflare terminates TLS and serves its own certificate for your domain,
+  then connects to us over HTTPS. `https://new.linqyou.com` answers 200 with a valid
+  `CN=linqyou.com` certificate. This is a confirmed working deployment, not a theory.
+* With the proxy **off**, the browser reaches our Traefik directly, which only has a certificate
+  for names we explicitly issue. Anything else shows `CN=TRAEFIK DEFAULT CERT` until issuance
+  succeeds, and issuance on a customer zone has been unreliable here: port 80 answers a `308` to
+  HTTPS even for `/.well-known/acme-challenge/`, so the HTTP-01 challenge does not complete.
+  `new.linqyou.com` sat in exactly that state, presenting `TRAEFIK DEFAULT CERT` while serving the
+  right files, until the record was set to proxied.
+
+Our own names (`linqyou.host.abslm.nl`, `crtest2.host.abslm.nl`) are grey-cloud and do have
+certificates, because we issue those ourselves on `host.abslm.nl`. That exception is why older
+guidance said grey. For a domain in your own Cloudflare account, use orange.
+
+If you use orange, set your zone's SSL/TLS mode to **Full**. Not Flexible: our origin answers
+`308 -> https`, so Flexible loops. Not Full (Strict): our origin certificate is not issued for your
+hostname, so Strict fails to validate.
 
 Two things that fail silently:
 
-* **Proxy must be OFF (grey cloud).** The certificate is issued per hostname over an
-  HTTP-01 challenge, which needs port 80 to reach the origin. A proxied record answers
-  instead, the challenge fails, and the browser shows `TRAEFIK DEFAULT CERT` instead of a
-  real certificate.
-* **Do not point `@` at this IP if the domain also receives mail.** It hands the whole
-  domain to this server and breaks email. A subdomain is the safe default.
+* **Grey cloud on a customer domain** gives `TRAEFIK DEFAULT CERT`. It looks like a deploy problem
+  and is not.
+* **Do not point `@` at this IP if the domain also receives mail.** It hands the whole domain to
+  this server and breaks email. A subdomain is the safe default.
 
-**Attaching the hostname is an operator action**, because it needs the operator's Cloudflare
-and routing credentials, which your key deliberately cannot carry. Send them the hostname you
-want and they will attach it. The CLI says this plainly rather than failing cryptically.
+**Attaching the hostname is yours to do.** Your key can attach a hostname to your own site; you do
+not need us:
+
+```bash
+curl -sS -X POST "https://api.host.abslm.nl/sites/<name>/domain?host=app.example.com" \
+  -H "Authorization: Bearer $HOST_NOW_KEY"
+```
+
+`?host=` must be a **query parameter**. In a JSON body it is silently ignored and you get the default
+`<name>.host.abslm.nl` back, which looks like nothing happened.
 
 Once attached, verify:
 
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' https://app.example.com/
-echo | openssl s_client -connect 63.250.54.35:443 -servername app.example.com 2>/dev/null \
+echo | openssl s_client -connect app.example.com:443 -servername app.example.com 2>/dev/null \
   | openssl x509 -noout -subject
-# expect: subject=CN=app.example.com
+# with the proxy on, expect subject=CN=example.com (Cloudflare's own cert)
 ```
 
-A `TRAEFIK DEFAULT CERT` subject means the record is proxied, or does not point at
-`63.250.54.35`, or was created less than a minute ago.
 
 ## GitHub: no login, no app, no key to install
 
