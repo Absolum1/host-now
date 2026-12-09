@@ -197,9 +197,12 @@ That prints a URL. Opening it goes to GitHub's own install screen:
 
 ```
 https://api.host.abslm.nl/github/connect?key=hn_live_...
-   -> github.com/apps/host-now/installations/new    (the customer picks repositories)
+   -> github.com/apps/<the host-now App>/installations/new   (customer picks repositories)
    -> back to our /github/setup with an installation id, stored against their tenant
 ```
+
+The App's slug is whatever the operator registered; `/github/connect` resolves it from GitHub each
+time, so it stays correct if the App is renamed. Do not hardcode it.
 
 What the customer sees and grants:
 
