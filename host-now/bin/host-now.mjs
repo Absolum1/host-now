@@ -208,11 +208,20 @@ switch (cmd) {
         else out(`hostname created: ${made.host}`, { host: made.host });
       }
     }
-    const publicNote = res.publicServing
-      ? `live:         ${res.url}${res.domain && res.domain.ok ? (res.domain.created ? '  (hostname created)' : '') : ''}`
-      : `public URL:   ${res.url}  (origin not configured${res.publicError ? `: ${res.publicError}` : ''})`;
-    out(`published: ${res.files} files, ${kb} KB\n  preview now:  ${BASE}/s/${nameArg}/\n  ${publicNote}`,
-        { url: res.url, files: res.files, bytes: res.bytes, preview: `${BASE}/s/${nameArg}/`, publicServing: Boolean(res.publicServing) });
+    // The hostname is only live once the operator attaches it and a certificate is
+    // issued. Before that the server answers with TRAEFIK DEFAULT CERT, which reads as
+    // a broken site. Never print an unattached name as live.
+    const attached = Boolean(res.domain && res.domain.ok);
+    const head = `published: ${res.files} files, ${kb} KB\n  preview now:  ${BASE}/s/${nameArg}/`;
+    const tail = attached
+      ? `\n  live:         ${res.url}${res.domain.created ? '  (hostname created)' : ''}`
+      : `\n  hostname:     ${res.url}  NOT ATTACHED YET`
+      + `\n                the operator has to attach it before it serves;`
+      + `\n                until then it returns TRAEFIK DEFAULT CERT, not your files.`
+      + `\n                the preview URL above already works.`;
+    out(head + tail,
+        { url: res.url, files: res.files, bytes: res.bytes, preview: `${BASE}/s/${nameArg}/`,
+          publicServing: Boolean(res.publicServing), hostnameAttached: attached });
     break;
   }
   case 'republish': {
