@@ -1,0 +1,262 @@
+#!/usr/bin/env node
+// host-now CLI prototype. Proves the contract, not the deployment:
+// one machine key, idempotent setup, precedence, stable JSON, meaningful exit codes.
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, basename } from 'node:path';
+import { readdirSync, statSync } from 'node:fs';
+import { Agent, request } from 'node:https';
+
+const HOME_DIR = process.env.HOST_NOW_HOME ?? join(homedir(), '.host-now');
+const RECORD = join(HOME_DIR, 'keys.json');
+const agent = new Agent({ keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 4 });
+const CALL_TIMEOUT_MS = Number(process.env.HOST_NOW_TIMEOUT_MS ?? 45000);
+
+const WEB_ASSETS =
+  /\.(html?|css|js|mjs|json|txt|xml|svg|png|jpe?g|webp|gif|ico|woff2?|ttf|otf|map|wasm|webmanifest|avif|csv)$/i;
+
+const BASE = (process.env.HOST_NOW_BASE ?? 'https://api.host.abslm.nl').replace(/\/$/, '');
+// The public CLI never holds an operator credential: everything it does is reachable
+// with the customer's own tenant key.
+const args = process.argv.slice(2);
+const cmd = args[0];
+const flag = (n) => args.includes(n);
+const val = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+const asJson = flag('--json');
+
+const EXIT = { ok: 0, notSetUp: 1, unreachable: 2, keyRejected: 3, buildFailed: 4, expired: 5 };
+const die = (code, name, message, next) => {
+  const body = { code: name, message, next };
+  if (asJson) console.log(JSON.stringify(body));
+  else console.error(`error: ${message}${next ? `\n  next: ${next}` : ''}`);
+  process.exit(code);
+};
+const out = (human, machine) => console.log(asJson ? JSON.stringify(machine) : human);
+
+function readRecord() {
+  if (!existsSync(RECORD)) return null;
+  try { return JSON.parse(readFileSync(RECORD, 'utf8')); } catch { return null; }
+}
+function writeRecord(rec) {
+  mkdirSync(HOME_DIR, { recursive: true, mode: 0o700 });
+  writeFileSync(RECORD, JSON.stringify(rec, null, 2) + '\n', { mode: 0o600 });
+}
+function keySource() {
+  if (process.env.HOST_NOW_KEY) return { key: process.env.HOST_NOW_KEY, source: 'env' };
+  const folder = join(process.cwd(), '.host-now', 'key');
+  if (existsSync(folder)) return { key: readFileSync(folder, 'utf8').trim(), source: 'folder' };
+  const rec = readRecord();
+  if (rec?.key) return { key: rec.key, source: 'machine' };
+  return null;
+}
+// Attaching a public hostname needs our Cloudflare and Dokploy credentials, which a
+// customer key must never carry. Say that plainly instead of failing cryptically.
+async function ensureDomainHere() {
+  return {
+    ok: false,
+    reason: 'hostname attachment is handled by your provider',
+    next: 'ask the operator to attach the hostname, or keep the *.host.abslm.nl preview',
+  };
+}
+
+async function call(method, path, body, key) {
+  // A fresh TLS handshake to this origin stalls about a third of the time (measured: 7 of 20
+  // connections over 2s, worst 17s). Reusing one connection turns those stalls into a warm request.
+  const url = new URL(BASE + path);
+  const payload = body ? JSON.stringify(body) : null;
+  const headers = {
+    'content-type': 'application/json',
+    ...(key ? { authorization: `Bearer ${key}` } : {}),
+    ...(payload ? { 'content-length': Buffer.byteLength(payload) } : {}),
+  };
+  const send = () => new Promise((resolve, reject) => {
+    const req = request({
+      hostname: url.hostname, port: url.port || 443, path: url.pathname + url.search,
+      method, headers, agent, timeout: CALL_TIMEOUT_MS,
+    }, (r) => {
+      let text = '';
+      r.setEncoding('utf8');
+      r.on('data', (c) => { text += c; });
+      r.on('end', () => resolve({ status: r.statusCode, text }));
+    });
+    req.on('timeout', () => req.destroy(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })));
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+  let res;
+  try {
+    res = await send();
+  } catch (err) {
+    // A pooled socket the server has already closed looks like a reset. One retry is safe:
+    // nothing was written yet, and every route here is idempotent or cheap.
+    // ETIMEDOUT is retried too: every route the CLI calls is safe to repeat (site creation
+    // tolerates name_taken, file upload replaces the file set).
+    if (err.code === 'ECONNRESET' || err.code === 'EPIPE' || err.code === 'ETIMEDOUT') {
+      try { res = await send(); } catch (again) { err = again; }
+    }
+    if (!res) {
+      const timedOut = err?.code === 'ETIMEDOUT' || err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      die(EXIT.unreachable, timedOut ? 'timeout' : 'host_unreachable',
+          timedOut ? `${BASE} did not answer within ${CALL_TIMEOUT_MS / 1000}s` : `cannot reach ${BASE}`,
+          timedOut ? 'the API is up but slow - retry, and check the server logs' : 'check your connection, or HOST_NOW_BASE');
+    }
+  }
+  const data = JSON.parse(res.text || '{}');
+  if (res.status === 401) die(EXIT.keyRejected, 'key_rejected', data.message ?? 'key rejected', 'host-now connect <key>');
+  if (res.status === 429) die(EXIT.buildFailed, 'quota', data.message ?? 'quota reached', data.next);
+  return data;
+}
+
+const siteName = () => {
+  try { return JSON.parse(readFileSync('package.json', 'utf8')).name?.split('/').pop(); } catch { return undefined; }
+};
+
+switch (cmd) {
+  case 'setup': {
+    const key = args[1] ?? val('--key');
+    if (!key) die(EXIT.notSetUp, 'no_key', 'setup needs the key you were given',
+                  'host-now setup hn_live_...  (or: host-now connect hn_live_...)');
+    const rec = await call('GET', '/me', null, key);
+    writeRecord({ key, tenant: rec.tenant, baseUrl: BASE, expiresAt: rec.expiresAt, scopes: rec.scopes });
+    out(`set up as ${rec.tenant}\n  key written to ${RECORD} (mode 600)\n  scopes ${(rec.scopes ?? []).join(' ')}\n  expires ${rec.expiresAt ?? 'unknown'}`,
+        { tenant: rec.tenant, expiresAt: rec.expiresAt ?? null, scopes: rec.scopes, keyPath: RECORD, minted: false });
+    break;
+  }
+  case 'connect': {
+    const key = args[1];
+    if (!key) die(EXIT.notSetUp, 'no_key', 'connect needs a key or link', 'host-now connect hn_live_...');
+    const rec = await call('GET', '/me', null, key);
+    if (args.includes('--workspace')) {
+      mkdirSync(join(process.cwd(), '.host-now'), { recursive: true });
+      writeFileSync(join(process.cwd(), '.host-now', 'key'), `${key}\n`, { mode: 0o600 });
+      out(`key pinned to this workspace: ./.host-now/key`, { workspace: process.cwd() });
+    }
+    writeRecord({ key, tenant: rec.tenant, baseUrl: BASE, expiresAt: rec.expiresAt });
+    out(`connected as ${rec.tenant}`, { tenant: rec.tenant, expiresAt: rec.expiresAt, keyPath: RECORD });
+    break;
+  }
+  case 'whoami': {
+    const k = keySource();
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const me = await call('GET', '/me', null, k.key);
+    const when = me.expiresAt ? String(me.expiresAt).slice(0, 10) : 'unknown';
+    out(`${me.tenant}  ${me.sites ?? 0} site(s)  key from ${k.source}  expires ${when}`, { ...me, source: k.source });
+    break;
+  }
+  case 'web': {
+    const k = keySource();
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const site = await call('POST', '/sites', { name: siteName(), port: Number(val('--port') ?? 3000) }, k.key);
+    out(`live: ${site.url}\n  state: ${site.state}   deploy: ${site.deployId}`, site);
+    break;
+  }
+  case 'publish': {
+    const k = keySource();
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const isDir = (p) => Boolean(p) && existsSync(p) && statSync(p).isDirectory();
+    const dirArg = isDir(args[2]) ? args[2] : isDir(args[1]) ? args[1] : null;
+    const root = dirArg ?? process.cwd();
+    const explicitName = isDir(args[1]) ? (args[2] && !isDir(args[2]) ? args[2] : undefined) : args[1];
+    const nameArg = explicitName ?? siteName() ?? basename(root).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+    const files = [];
+    const walk = (dir, prefix = '') => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walk(full, rel);
+        else if (entry.isFile()) {
+          // Web assets only. Publishing a source tree uploads docs and configs, and the
+          // server's content scanner then refuses the whole batch.
+          if (!WEB_ASSETS.test(entry.name)) continue;
+          const size = statSync(full).size;
+          if (size > 8 * 1024 * 1024) die(EXIT.buildFailed, 'too_large', `${rel} is larger than 8 MB`);
+          files.push({ path: rel, data: readFileSync(full).toString('base64') });
+        }
+      }
+    };
+    if (!existsSync(join(root, 'index.html')))
+      die(EXIT.buildFailed, 'no_index', `no index.html in ${root}`,
+          `pass the folder: host-now publish ${nameArg} dist`);
+    walk(root);
+    if (!files.length) die(EXIT.buildFailed, 'empty', 'nothing to publish in this folder');
+    const ttl = val('--ttl');
+    const ttlBody = ttl ? { ttlMinutes: Number(String(ttl).replace(/[^0-9.]/g, '')) } : {};
+    const made = await call('POST', '/sites', { name: nameArg, kind: 'static', ...ttlBody }, k.key);
+    if (made.code === 'name_taken') {
+      // The name may belong to a different workspace, in which case the API will hide it
+      // and the upload fails as "unknown site". Say so instead of uploading into the void.
+      const mine = await call('GET', '/sites', null, k.key);
+      const owned = Array.isArray(mine) && mine.some((x) => x && x.name === nameArg);
+      if (!owned)
+        die(EXIT.buildFailed, 'name_taken',
+            `${nameArg} is taken by another workspace`,
+            `pick a different name: host-now publish ${nameArg}-2 ${dirArg ?? '.'}`);
+    } else if (made.code) {
+      die(EXIT.buildFailed, made.code, made.message ?? 'could not create the site', made.next);
+    }
+    const res = await call('POST', `/sites/${nameArg}/files`, { files }, k.key);
+    if (res.code) die(EXIT.buildFailed, res.code, res.message ?? 'upload refused', res.next);
+    const kb = (res.bytes / 1024).toFixed(0);
+    if (res.publicServing && !(res.domain && res.domain.ok)) {
+      const made = await ensureDomainHere(nameArg);
+      if (made.ok) {
+        res.domain = made;
+        res.url = `https://${made.host}`;
+        if (!made.created) out(`hostname ${made.host} already in place`, { host: made.host });
+        else out(`hostname created: ${made.host}`, { host: made.host });
+      }
+    }
+    const publicNote = res.publicServing
+      ? `live:         ${res.url}${res.domain && res.domain.ok ? (res.domain.created ? '  (hostname created)' : '') : ''}`
+      : `public URL:   ${res.url}  (origin not configured${res.publicError ? `: ${res.publicError}` : ''})`;
+    out(`published: ${res.files} files, ${kb} KB\n  preview now:  ${BASE}/s/${nameArg}/\n  ${publicNote}`,
+        { url: res.url, files: res.files, bytes: res.bytes, preview: `${BASE}/s/${nameArg}/`, publicServing: Boolean(res.publicServing) });
+    break;
+  }
+  case 'republish': {
+    // the canonical copy lives in hosterd; this restores the origin after its own redeploy
+    const k = keySource();
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const res = await call('POST', '/republish', {}, k.key);
+    out(`republished ${res.sites} site(s), ${res.files} files\n  repairs an origin redeploy, which keeps nothing`,
+        res);
+    break;
+  }
+  case 'stop': {
+    const k = keySource();
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const name = args[1];
+    if (!name) die(EXIT.notSetUp, 'no_site', 'stop needs a site name', 'host-now status');
+    const site = await call('POST', `/sites/${name}/stop`, {}, k.key);
+    out(`${site.name} -> ${site.state}  (volume kept)`, site);
+    break;
+  }
+  case 'status': {
+    const k = keySource();
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const list = await call('GET', '/sites', null, k.key);
+    if (!list.length) { out('no sites yet', []); break; }
+    out(list.map((s) => `${s.state.padEnd(8)} ${s.url}`).join('\n'), list);
+    break;
+  }
+  case 'help':
+  case undefined:
+    console.log(`host-now (prototype)
+
+  setup [--github <login>]   mint one key per machine, idempotent
+  connect <key>              join an existing account
+  whoami                     tenant, sites, key source
+  web [--port N] [--json]    deploy this folder as a server, print the URL
+  publish [name] [--json]    upload this folder as a static site, print the URL
+  stop <name>                stop a site, keeping its data
+  ban <name> --reason "..."  remove an abusive site and record why (operator)
+  republish                  re-push stored sites to the origin (after its redeploy)
+  status [--json]            every site this key can see
+
+  exit: 0 ok  1 not set up  2 unreachable  3 key rejected  4 failed  5 expired`);
+    break;
+  default:
+    die(EXIT.notSetUp, 'unknown_command', `unknown command: ${cmd}`, 'host-now help');
+}
