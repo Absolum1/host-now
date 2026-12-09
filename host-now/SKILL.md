@@ -169,22 +169,54 @@ echo | openssl s_client -connect app.example.com:443 -servername app.example.com
 ```
 
 
-## GitHub: no login, no app, no key to install
+## GitHub: log in with the App, or use a public repo
 
-You are never asked to install anything, and you should not ask a customer to either.
+Two ways in, and you can pick either per repository.
 
-* A **public** repository works with no credential at all. The box clones it over HTTPS.
-* A **private** repository is not supported yet. Do not generate a deploy key for one; say so
-  truthfully and use a public repo or a different product.
+**A public repository needs nothing.** The box clones it over HTTPS anonymously. No login, no key,
+no installation. This is the shortest path and the one to try first.
 
-Our own apps deploy through a GitHub App (`github.com/apps/dokploy-2026-04-14-wnj8zo`), but that is
-internal plumbing, not something a customer touches.
+**A private repository needs the GitHub App.** The customer logs in once and chooses which repos the
+App may see:
 
-**Push to deploy works.** Commit and push your branch from any machine, on any clone, and the
-site rebuilds and updates within about a minute and a half. No webhook, no GitHub App, no access to
-your account: the platform polls your public repo's branch head and redeploys when the sha changes.
-Verified from a separate clone: pushed `ba39382`, site served the new version 80 seconds later,
-with zero webhooks installed on the repo.
+```bash
+node bin/host-now.mjs github
+```
+
+That prints a URL. Opening it goes to GitHub's own install screen:
+
+```
+https://api.host.abslm.nl/github/connect?key=hn_live_...
+   -> github.com/apps/host-now/installations/new    (the customer picks repositories)
+   -> back to our /github/setup with an installation id, stored against their tenant
+```
+
+What the customer sees and grants:
+
+| | |
+|---|---|
+| Permissions requested | `contents: read`, `metadata: read` |
+| What we can do | read the code, know when it changes |
+| What we cannot do | write, push, open issues, read org members, touch any other repo |
+| Who revokes it | the customer, at `github.com/settings/installations`, without telling us |
+| What we store | the installation id. No password, no personal access token. |
+
+Per deploy we mint a short-lived installation token (JWT, 9-minute expiry) and use it only for the
+`git clone`. Nothing long-lived is stored, and a token that leaks is useless within the hour.
+
+If you do not want to grant anything, use a public repository. Do not generate a deploy key, do not
+ask for a personal access token, and do not ask for an account password.
+
+**Push to deploy works either way.** Commit and push your branch from any machine, on any clone:
+
+* a **public** repo is polled every 60 seconds; the platform compares the branch head with the sha it
+  built and redeploys when they differ;
+* a **private** repo with the App installed also sends a signed push webhook, which redeploys
+  immediately instead of waiting for the poll.
+
+Verified from a separate clone: pushed `ba39382`, site served the new version 80 seconds later, with
+zero webhooks installed on the public repo. The webhook path is signature-checked (`X-Hub-Signature-256`)
+and an unsigned post is refused with `401 no_signature`.
 
 ## What is not available
 
@@ -195,8 +227,8 @@ Stated plainly so an agent does not spend an hour waiting for something to appea
 | Repo / Dockerfile / container deploy | **works.** `kind:"server"` + `repo` builds and starts a container; see §1 and §4. |
 | Databases (`db:true`) | **works, on the host only.** A Postgres container on the same network, reachable by `internalUrl` from your app. **Not reachable from your laptop or CI** (firewall allows 22/80/443 only). |
 | Environment variables or secrets | **works.** Pass `"env":{...}`; values are applied to the container and never echoed back, GET returns `<set>`. |
-| Push-to-deploy (git push rebuilds) | **works.** Push from any machine; the platform polls your public branch and redeploys within ~90s. No webhook and no GitHub access required. |
-| GitHub App / deploy key / repo login | not needed for a **public** repo. Private repos are not supported yet. |
+| Push-to-deploy (git push rebuilds) | **works.** Public repos are polled (~60s); private repos with the App installed also get a signed push webhook. No GitHub access is required for a public repo. |
+| GitHub App login | **works**, for private repos. `host-now github` -> GitHub install screen -> installation id stored per tenant. Public repos need none of it. |
 | A wildcard certificate | not available. Certificates are per hostname, HTTP-01, so each name is attached and issued separately. |
 | `*.host.abslm.nl` without an attach | returns `TRAEFIK DEFAULT CERT`, not your site. Use the preview URL or ask for the attach. |
 

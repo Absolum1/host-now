@@ -158,6 +158,24 @@ switch (cmd) {
     out(`${me.tenant}  ${me.sites ?? 0} site(s)  key from ${k.source}  expires ${when}`, { ...me, source: k.source });
     break;
   }
+  case 'github': {
+    // "Log in with GitHub App". The customer opens one URL and installs the App on the repos they
+    // choose; that installation is the grant. Only needed for PRIVATE repos: a public repo deploys
+    // with no credential at all, so this must never be a wall in front of every deploy.
+    const src = keySource();
+    if (!src) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const base = process.env.HOST_NOW_BASE ?? 'https://api.host.abslm.nl';
+    const link = `${base}/github/connect?key=${encodeURIComponent(src.key)}`;
+    out(
+      `Open this and install the GitHub App:\n\n  ${link}\n\n`
+      + 'GitHub asks which repositories to allow. Read-only access to code and metadata;\n'
+      + 'nothing is written to your account. Revoke any time at github.com/settings/installations.\n\n'
+      + 'After that, deploy a private repo: host-now web <name> <owner/repo>\n'
+      + 'Public repos do not need this and can be deployed straight away.',
+      { url: link },
+    );
+    break;
+  }
   case 'web': {
     // Deploy a repository as a running container. The server clones and builds it; nothing is
     // uploaded and no image is pushed, so there is no registry step to get wrong.
@@ -347,6 +365,7 @@ switch (cmd) {
   connect <key>              same, but pin the key to this project
   whoami                     which workspace, how many sites, key expiry
 
+  github                     connect a GitHub App, for deploying private repos
   web <name> <owner/repo>     deploy a repo as a running container (needs a Dockerfile)
     --db                        also create a Postgres container; prints its internal URL
     --port N                    the port the container listens on (default 3000)
