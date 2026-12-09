@@ -154,9 +154,11 @@ You are never asked to install anything, and you should not ask a customer to ei
 Our own apps deploy through a GitHub App (`github.com/apps/dokploy-2026-04-14-wnj8zo`), but that is
 internal plumbing, not something a customer touches.
 
-One thing that is **not** wired: a `git push` does not rebuild. Dokploy's GitHub webhook answers
-`Github Installation not found` on this host. Deployment happens when you create the site, or on an
-explicit redeploy. Never promise "push and it updates".
+**Push to deploy works.** Commit and push your branch from any machine, on any clone, and the
+site rebuilds and updates within about a minute and a half. No webhook, no GitHub App, no access to
+your account: the platform polls your public repo's branch head and redeploys when the sha changes.
+Verified from a separate clone: pushed `ba39382`, site served the new version 80 seconds later,
+with zero webhooks installed on the repo.
 
 ## What is not available
 
@@ -167,7 +169,7 @@ Stated plainly so an agent does not spend an hour waiting for something to appea
 | Repo / Dockerfile / container deploy | **works.** `kind:"server"` + `repo` builds and starts a container; see §1 and §4. |
 | Databases (`db:true`) | **works, on the host only.** A Postgres container on the same network, reachable by `internalUrl` from your app. **Not reachable from your laptop or CI** (firewall allows 22/80/443 only). |
 | Environment variables or secrets | **works.** Pass `"env":{...}`; values are applied to the container and never echoed back, GET returns `<set>`. |
-| Push-to-deploy (git push rebuilds) | **not wired.** Deployment happens on the API call that creates the site, or an explicit redeploy. Do not promise a customer that their push will rebuild. |
+| Push-to-deploy (git push rebuilds) | **works.** Push from any machine; the platform polls your public branch and redeploys within ~90s. No webhook and no GitHub access required. |
 | GitHub App / deploy key / repo login | not needed for a **public** repo. Private repos are not supported yet. |
 | A wildcard certificate | not available. Certificates are per hostname, HTTP-01, so each name is attached and issued separately. |
 | `*.host.abslm.nl` without an attach | returns `TRAEFIK DEFAULT CERT`, not your site. Use the preview URL or ask for the attach. |
@@ -290,7 +292,8 @@ Every command accepts `--json` for a machine-readable result and a stable exit c
   are where it belongs.
 * **Never report a deploy as done without `curl` returning 200.** `state:"deploying"` is not a
   deploy yet; poll `/health` on the site hostname until it answers.
-* **Never promise push-to-deploy.** A `git push` does not rebuild on this host. Say "redeploy" if
+* **Push to deploy works, so you may say so.** It takes about 90 seconds; the site is not
+  updated the instant you push. Tell a customer to wait for it rather than redeploying by hand.
   that is what you mean.
 * **Never hand out a database URL without saying where it works.** `internalUrl` reaches the
   database from the app container only; `externalUrl` is `null` on purpose.
