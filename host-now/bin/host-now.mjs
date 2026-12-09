@@ -145,10 +145,13 @@ switch (cmd) {
     break;
   }
   case 'web': {
+    // Kept as an explicit refusal rather than deleted: an agent that remembers `web` from an
+    // older skill must be told why it cannot work, not handed a generic "unknown command".
     const k = keySource();
     if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
-    const site = await call('POST', '/sites', { name: siteName(), port: Number(val('--port') ?? 3000) }, k.key);
-    out(`live: ${site.url}\n  state: ${site.state}   deploy: ${site.deployId}`, site);
+    die(EXIT.buildFailed, 'no_server_support',
+      'server deploys are not implemented: nothing is built and nothing runs',
+      'publish a built static directory instead: host-now publish <name> ./dist');
     break;
   }
   case 'publish': {
@@ -242,6 +245,23 @@ switch (cmd) {
     out(`${site.name} -> ${site.state}  (volume kept)`, site);
     break;
   }
+  case 'domain': {
+    const k = keySource();
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const name = args[1] ?? siteName();
+    if (!name) die(EXIT.buildFailed, 'no_name', 'which site?', 'host-now domain <name>');
+    const r = await call('POST', `/sites/${name}/domain`, {}, k.key);
+    if (r.code) {
+      if (r.code === 'not_wired' || r.code === 'domain_failed')
+        die(EXIT.buildFailed, r.code, r.message ?? 'could not attach the hostname',
+            r.next ?? 'the preview URL still works; ask the operator to attach it');
+      die(EXIT.buildFailed, r.code, r.message ?? 'could not attach the hostname', r.next);
+    }
+    out(`attached: ${r.url}\n  certificate: ${r.certificate ?? 'letsencrypt'} (allow ~30s)\n  check: curl -o /dev/null -w '%{http_code}' ${r.url}`,
+        { ...r });
+    break;
+  }
+
   case 'status': {
     const k = keySource();
     if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
@@ -252,17 +272,19 @@ switch (cmd) {
   }
   case 'help':
   case undefined:
-    console.log(`host-now (prototype)
+    console.log(`host-now
 
-  setup [--github <login>]   mint one key per machine, idempotent
-  connect <key>              join an existing account
-  whoami                     tenant, sites, key source
-  web [--port N] [--json]    deploy this folder as a server, print the URL
-  publish [name] [--json]    upload this folder as a static site, print the URL
-  stop <name>                stop a site, keeping its data
-  ban <name> --reason "..."  remove an abusive site and record why (operator)
-  republish                  re-push stored sites to the origin (after its redeploy)
-  status [--json]            every site this key can see
+  setup <key>                check a key and save it for this machine
+  connect <key>              same, but pin the key to this project
+  whoami                     which workspace, how many sites, key expiry
+
+  publish <name> [dir]       upload a STATIC site (html/css/js/images)
+  domain <name>              attach <name>.host.abslm.nl and issue a certificate
+  status                     every site this key can see
+  stop <name>                take a site down, keeping its files
+
+${'  '}Server/repo deploys (Dockerfile, any language) are NOT available yet: the API returns a
+${'  '}plan marked state=planned and creates nothing. Publish a build output directory instead.
 
   exit: 0 ok  1 not set up  2 unreachable  3 key rejected  4 failed  5 expired`);
     break;
