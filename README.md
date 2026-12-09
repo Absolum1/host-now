@@ -21,13 +21,17 @@ ln -sfn "$PWD/host-now" ~/.agents/skills/host-now
 ## Use
 
 ```bash
-node host-now/bin/host-now.mjs setup hn_live_...      # the key you were given
+node host-now/bin/host-now.mjs setup hn_live_...            # the key you were given
 node host-now/bin/host-now.mjs whoami
-node host-now/bin/host-now.mjs publish mysite dist    # build first
+node host-now/bin/host-now.mjs publish mysite dist          # a static site: build first
+node host-now/bin/host-now.mjs web my-api owner/repo --db   # or run a repo as a container
+node host-now/bin/host-now.mjs github                       # only for a PRIVATE repo
 ```
 
-That prints a preview URL that works immediately, plus the `A` record to create in your
-Cloudflare account (`63.250.54.35`, **DNS only / grey cloud**).
+`publish` and `web` both print a URL that works immediately: `<name>.host.abslm.nl` is attached and
+its certificate issued for you. To use your own domain, add one `A` record in your Cloudflare
+(`63.250.54.35`, **Proxied / orange cloud**) and then
+`host-now domain mysite app.example.com`.
 
 ## Requirements
 
@@ -35,12 +39,13 @@ Node.js 18 or newer. No dependencies, no install step, nothing to build.
 
 ## What it can and cannot do
 
-Your key is scoped to your own workspace. It can publish, list, re-publish and stop your own
-sites, and it cannot see or touch anyone else's.
+Your key is scoped to your own workspace. It can publish a static site, build and run a repository,
+create a Postgres database for it, set environment variables, attach hostnames, and list, stop or
+delete what it owns. It cannot see or touch anyone else's.
 
-Attaching a public hostname to a real domain is done by the operator, because it needs
-their Cloudflare and routing credentials. Send them the hostname you want. Your key never
-carries operator credentials, by design.
+Attaching a hostname is yours to do, with your own key:
+`host-now domain <name> [host]`. We never need your Cloudflare credentials, and your key never
+carries ours.
 
 ## DNS, in one table
 
@@ -49,8 +54,12 @@ carries operator credentials, by design.
 | Type | `A` | `A` |
 | Name | `@` | `app` |
 | IPv4 address | `63.250.54.35` | `63.250.54.35` |
-| Proxy status | DNS only (grey cloud) | DNS only (grey cloud) |
+| Proxy status | Proxied (orange cloud) | Proxied (orange cloud) |
 
-`@` gives `example.com`. `app` gives `app.example.com`. Proxy **must** be off: the
-certificate is issued per hostname over an HTTP-01 challenge on port 80, and a proxied
-record answers instead, so you get `TRAEFIK DEFAULT CERT` rather than a real certificate.
+`@` gives `example.com`. `app` gives `app.example.com`.
+
+Proxy **on**, and set SSL/TLS mode to **Full**. Orange works because Cloudflare serves the
+certificate for your domain itself. Grey fails on a zone we do not control: our origin answers
+`308 -> https` even for the ACME challenge path, so HTTP-01 does not complete and the browser shows
+`TRAEFIK DEFAULT CERT`. Full, not Flexible (our `308` loops it) and not Full (Strict) (we do not hold
+a certificate for your hostname).

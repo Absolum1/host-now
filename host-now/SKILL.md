@@ -1,6 +1,6 @@
 ---
 name: host-now
-description: Deploy a website or static site to host-now and get the DNS records to create in your own Cloudflare. Use when asked to "deploy this site", "publish this website", "put this online", "host this for me", "deploy via host-now", "make this live", "give me a URL for this site", or when the user supplies a host-now key (`hn_live_...`) and wants their project deployed. Also use when asked which Cloudflare record to create to make a deployed site work.
+description: Deploy a static site, or run a repository as a container (Postgres and secrets included), on host-now, and get the DNS records to create in your own Cloudflare. Use when asked to "deploy this site", "publish this website", "put this online", "host this for me", "deploy my API", "deploy this repo", "run this in Docker", "give me a database for this", "deploy via host-now", "make this live", "give me a URL for this site", "connect GitHub so I can deploy a private repo", or when the user supplies a host-now key (`hn_live_...`) and wants their project deployed. Also use when asked which Cloudflare record to create to make a deployed site work.
 ---
 
 # host-now
@@ -12,12 +12,12 @@ Base URL: `https://api.host.abslm.nl`
 
 ## What this actually is
 
-**A static host.** You give it a directory of files, it serves them. That is the whole
-product today.
+**Two shapes, one key.** A directory of files served as a website, or a repository built and run
+as a container. Pick per project; everything else (key, hostname, certificate, DNS) is identical.
 
 ```
-your key  ->  publish a build output  ->  a preview URL that works immediately
-                                      ->  <name>.host.abslm.nl once attached
+your key  ->  publish a build output   ->  https://<name>.host.abslm.nl   (attached, cert issued)
+          ->  or point a repo at it    ->  https://<name>.host.abslm.nl   (built, run, cert issued)
 ```
 
 You do **not** need an account, a dashboard, or our credentials. Your key can only touch
@@ -55,7 +55,7 @@ Confirm:
 
 ```bash
 node bin/host-now.mjs whoami
-# kappetein  0 site(s)  key from machine  expires 2027-12-09
+# kappetein  1 site(s)  key from machine  expires 2027-12-09
 ```
 
 ## Step 2: publish
@@ -80,8 +80,18 @@ published: 12 files, 480 KB
   live:         https://<name>.host.abslm.nl
 ```
 
-**The preview URL is the one that works today.** The `*.host.abslm.nl` hostname is a
-placeholder until a real domain is attached (step 3); it does not have a valid certificate.
+**Both URLs work.** Uploading attaches `<name>.host.abslm.nl` and issues its certificate with no
+further step, so it serves your files over HTTPS within about half a minute. Measured:
+
+```
+POST /sites/docstruth/files  ->  domain:{ok:true, created:true}
+https://docstruth.host.abslm.nl/        ->  200
+certificate subject                     ->  CN=docstruth.host.abslm.nl
+```
+
+A `<name>.host.abslm.nl` name is *derived from the site name*, so you cannot choose it and you must
+not pass it as `?host=`; the API answers `400 host.abslm.nl names are derived from the site name`.
+Your own domain is a separate step, and that is step 3.
 
 Verify before telling anyone it is done:
 
@@ -197,7 +207,7 @@ What the customer sees and grants:
 |---|---|
 | Permissions requested | `contents: read`, `metadata: read` |
 | What we can do | read the code, know when it changes |
-| What we cannot do | write, push, open issues, read org members, touch any other repo |
+| What we cannot do | write, push, open issues, read org members, or see any repo outside the installation |
 | Who revokes it | the customer, at `github.com/settings/installations`, without telling us |
 | What we store | the installation id. No password, no personal access token. |
 
@@ -224,13 +234,13 @@ Stated plainly so an agent does not spend an hour waiting for something to appea
 
 | Thing | Status |
 |---|---|
-| Repo / Dockerfile / container deploy | **works.** `kind:"server"` + `repo` builds and starts a container; see §1 and §4. |
+| Repo / Dockerfile / container deploy | **works.** `kind:"server"` + `repo` builds and starts a container; see the three answers below. |
 | Databases (`db:true`) | **works, on the host only.** A Postgres container on the same network, reachable by `internalUrl` from your app. **Not reachable from your laptop or CI** (firewall allows 22/80/443 only). |
 | Environment variables or secrets | **works.** Pass `"env":{...}`; values are applied to the container and never echoed back, GET returns `<set>`. |
 | Push-to-deploy (git push rebuilds) | **works.** Public repos are polled (~60s); private repos with the App installed also get a signed push webhook. No GitHub access is required for a public repo. |
 | GitHub App login | **works**, for private repos. `host-now github` -> GitHub install screen -> installation id stored per tenant. Public repos need none of it. |
 | A wildcard certificate | not available. Certificates are per hostname, HTTP-01, so each name is attached and issued separately. |
-| `*.host.abslm.nl` without an attach | returns `TRAEFIK DEFAULT CERT`, not your site. Use the preview URL or ask for the attach. |
+| `*.host.abslm.nl` | **works.** Attached and issued automatically on publish or deploy; you cannot choose the name, it derives from the site name. |
 
 A **static** site is created immediately (`state:"live"`). A **server** site is
 `state:"deploying"` while the container builds; it becomes live when the hostname answers, usually
@@ -242,7 +252,14 @@ Each answer below was run against the live API with a customer key, not the mast
 
 ### 1. "How do I deploy my app (a Bun API in one Docker container) with `web`? How does the code or image get uploaded?"
 
-**`web` refuses, and that is deliberate** - it is the static-only path. Use a server site:
+**Use `web`.** It deploys a repository as a container:
+
+```bash
+node bin/host-now.mjs web my-api owner/repo --db --env APP_MODE=production
+```
+
+`web` is a thin wrapper over the call below, and it waits for the hostname to answer before it
+claims success. Calling the API directly is the same thing:
 
 ```bash
 curl -sS https://api.host.abslm.nl/sites \
@@ -326,15 +343,19 @@ code: that was a real bug here, and clearing the duplicate fixed it.
 | Command | Does |
 |---|---|
 | `setup <key>` | check a key and save it |
+| `connect <key>` | same, but pin the key to this project (`--workspace`) |
 | `whoami` | which workspace, how many sites, when the key expires |
-| `publish <name> [dir]` | upload a static site, print the preview URL |
-| `domain <name>` | attach `<name>.host.abslm.nl` and issue a certificate |
+| `github` | print the URL that installs the GitHub App, for private repos |
+| `web <name> <owner/repo>` | build and run a repository; `--db`, `--port N`, `--env K=V` |
+| `publish <name> [dir]` | upload a static site, print the preview and live URLs |
+| `domain <name> [host]` | attach `<name>.host.abslm.nl`, or `[host]` for your own domain |
 | `status` | what is deployed |
-| `stop <name>` | take a site down |
+| `stop <name>` | take a site down, keeping its files |
+| `down <name> --yes` | delete the site, its container and its database |
+| `republish` | re-upload static sites after an origin redeploy |
 
-`web <name> <repo>` deploys a repository as `kind:"server"`, with `--db` for a Postgres
-container and `--env KEY=VALUE` for environment. There is no command that connects GitHub,
-because a public repository needs nothing connected.
+`web` deploys as `kind:"server"`, with `--db` for a Postgres container and `--env KEY=VALUE` for
+environment. `github` exists and is documented above; it is only needed for a private repo.
 
 Every command accepts `--json` for a machine-readable result and a stable exit code:
 `0` ok, `1` not set up, `2` unreachable, `3` key rejected, `4` build/upload failed,
@@ -350,9 +371,8 @@ Every command accepts `--json` for a machine-readable result and a stable exit c
   are where it belongs.
 * **Never report a deploy as done without `curl` returning 200.** `state:"deploying"` is not a
   deploy yet; poll `/health` on the site hostname until it answers.
-* **Push to deploy works, so you may say so.** It takes about 90 seconds; the site is not
+* **Push to deploy works, so you may say so.** It takes about 60-90 seconds; the site is not
   updated the instant you push. Tell a customer to wait for it rather than redeploying by hand.
-  that is what you mean.
 * **Never hand out a database URL without saying where it works.** `internalUrl` reaches the
   database from the app container only; `externalUrl` is `null` on purpose.
 * **A secret's value is never read back.** `<set>` means it is configured. Verify a secret by what

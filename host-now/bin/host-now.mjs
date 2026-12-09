@@ -49,15 +49,11 @@ function keySource() {
   if (rec?.key) return { key: rec.key, source: 'machine' };
   return null;
 }
-// Attaching a public hostname needs our Cloudflare and Dokploy credentials, which a
-// customer key must never carry. Say that plainly instead of failing cryptically.
-async function ensureDomainHere() {
-  return {
-    ok: false,
-    reason: 'hostname attachment is handled by your provider',
-    next: 'ask the operator to attach the hostname, or keep the *.host.abslm.nl preview',
-  };
-}
+// Attaching a hostname is NOT an operator action: the tenant key does it. Measured, not assumed:
+//   POST /sites/mysite/files          -> uploads and auto-attaches mysite.host.abslm.nl
+//   POST /sites/mysite/domain?host=a.example.com   -> attaches a customer's own domain
+// Passing a *.host.abslm.nl name to ?host= is a 400, because those names are derived, not chosen.
+
 
 // Is a deployed hostname answering? Used only to decide whether a deploy is finished.
 function reachable(target) {
@@ -272,29 +268,28 @@ switch (cmd) {
     const res = await call('POST', `/sites/${nameArg}/files`, { files }, k.key);
     if (res.code) die(EXIT.buildFailed, res.code, res.message ?? 'upload refused', res.next);
     const kb = (res.bytes / 1024).toFixed(0);
-    if (res.publicServing && !(res.domain && res.domain.ok)) {
-      const made = await ensureDomainHere(nameArg);
-      if (made.ok) {
-        res.domain = made;
-        res.url = `https://${made.host}`;
-        if (!made.created) out(`hostname ${made.host} already in place`, { host: made.host });
-        else out(`hostname created: ${made.host}`, { host: made.host });
+    // The upload attaches <name>.host.abslm.nl, but the certificate is issued after that: measured
+    // at about 30s, during which the hostname answers 000 with TRAEFIK DEFAULT CERT. Claiming "live"
+    // before checking would be the exact lie this skill forbids, so wait for a real 200.
+    const attached = Boolean(res.domain && res.domain.ok);
+    let live = false;
+    if (attached) {
+      for (let attempt = 0; attempt < 10 && !live; attempt += 1) {
+        if (attempt) await new Promise((r) => setTimeout(r, 6000));
+        live = await reachable(res.url + '/');
       }
     }
-    // The hostname is only live once the operator attaches it and a certificate is
-    // issued. Before that the server answers with TRAEFIK DEFAULT CERT, which reads as
-    // a broken site. Never print an unattached name as live.
-    const attached = Boolean(res.domain && res.domain.ok);
     const head = `published: ${res.files} files, ${kb} KB\n  preview now:  ${BASE}/s/${nameArg}/`;
-    const tail = attached
-      ? `\n  live:         ${res.url}${res.domain.created ? '  (hostname created)' : ''}`
-      : `\n  hostname:     ${res.url}  NOT ATTACHED YET`
-      + `\n                the operator has to attach it before it serves;`
-      + `\n                until then it returns TRAEFIK DEFAULT CERT, not your files.`
-      + `\n                the preview URL above already works.`;
+    const tail = !attached
+      ? `\n  hostname:     ${res.url}  NOT ATTACHED YET`
+      + `\n                run: host-now domain ${nameArg}`
+      : live
+        ? `\n  live:         ${res.url}` + (res.domain.created ? '  (hostname created)' : '')
+        : `\n  issuing:      ${res.url}  certificate not ready after 60s`
+        + `\n                check: curl -o /dev/null -w '%{http_code}' ${res.url}`;
     out(head + tail,
         { url: res.url, files: res.files, bytes: res.bytes, preview: `${BASE}/s/${nameArg}/`,
-          publicServing: Boolean(res.publicServing), hostnameAttached: attached });
+          publicServing: Boolean(res.publicServing), hostnameAttached: attached, live });
     break;
   }
   case 'republish': {
@@ -337,11 +332,12 @@ switch (cmd) {
     if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
     const name = args[1] ?? siteName();
     if (!name) die(EXIT.buildFailed, 'no_name', 'which site?', 'host-now domain <name>');
-    const r = await call('POST', `/sites/${name}/domain`, {}, k.key);
+    // No argument attaches <name>.host.abslm.nl (it is derived, so ?host= would be a 400).
+    // An argument attaches the customer's own domain, which the tenant key is allowed to do.
+    const custom = args[2] ?? val('--host');
+    const q = custom ? `?host=${encodeURIComponent(custom)}` : '';
+    const r = await call('POST', `/sites/${name}/domain${q}`, {}, k.key);
     if (r.code) {
-      if (r.code === 'not_wired' || r.code === 'domain_failed')
-        die(EXIT.buildFailed, r.code, r.message ?? 'could not attach the hostname',
-            r.next ?? 'the preview URL still works; ask the operator to attach it');
       die(EXIT.buildFailed, r.code, r.message ?? 'could not attach the hostname', r.next);
     }
     out(`attached: ${r.url}\n  certificate: ${r.certificate ?? 'letsencrypt'} (allow ~30s)\n  check: curl -o /dev/null -w '%{http_code}' ${r.url}`,
@@ -371,13 +367,15 @@ switch (cmd) {
     --port N                    the port the container listens on (default 3000)
     --env KEY=VALUE             an environment variable (repeatable; values never shown)
   publish <name> [dir]       upload a STATIC site (html/css/js/images)
-  domain <name>              attach <name>.host.abslm.nl and issue a certificate
+  domain <name> [host]       attach <name>.host.abslm.nl, or [host] for your own domain
   status                     every site this key can see
   stop <name>                take a site down, keeping its files
   down <name> --yes          delete the site, its container and its database
+  republish                  re-upload every static site after an origin redeploy
 
   ${'  '}A database is reachable from your application container by its internal URL, not from your
-  ${'  '}laptop: this host accepts only 22/80/443 from outside. A git push does not rebuild.
+  ${'  '}laptop: this host accepts only 22/80/443 from outside. A git push DOES rebuild: it is
+  ${'  '}picked up within about a minute, from any machine.
 
   exit: 0 ok  1 not set up  2 unreachable  3 key rejected  4 failed  5 expired`);
     break;
