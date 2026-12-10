@@ -336,6 +336,18 @@ internal, unverified path is exactly how a "secure" setup ends up with one plain
 The cost is honest and worth stating: the database is reachable only through Traefik, so if Traefik
 is down the app cannot reach its database either.
 
+### 2a. Getting a key at all
+
+`host-now login` is the only self-serve way in, and it requires GitHub. Two things follow from that:
+
+* **One GitHub account is one tenant.** The account is what a plan, an invoice and a quota attach to,
+  so logging in again returns a key for the same account rather than creating a second one.
+* **The key is a credential, the account is the customer.** Keys can be rotated by signing in again;
+  sites, databases and billing stay put.
+
+If a customer needs the older flow, or you are the operator minting for a test, `host-now setup <key>`
+still works with a key handed over directly.
+
 ### 2b. What a container is not allowed to be
 
 **Not a mail server, and not a way to send mail.** Ports 25, 465 and 587 are intended to be closed on

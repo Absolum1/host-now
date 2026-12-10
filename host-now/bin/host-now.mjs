@@ -133,6 +133,31 @@ switch (cmd) {
         { tenant: rec.tenant, expiresAt: rec.expiresAt ?? null, scopes: rec.scopes, keyPath: RECORD, minted: false });
     break;
   }
+  case 'login': {
+    // GitHub sign-in. The server starts a device flow, so the human types a short code at
+    // github.com and this loop picks up the key. There is no password anywhere in this product.
+    const start = await call('POST', '/auth/github/start');
+    if (!start?.code || !start?.deviceCode)
+      die(EXIT.notSetUp, start?.code ?? 'login_failed', start?.message ?? 'sign-in is unavailable', start?.next ?? 'host-now help');
+    out(`open ${start.login}\n  and enter: ${start.code}\n\n  waiting for approval...`,
+        { login: start.login, code: start.code, expiresIn: start.expiresIn });
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    const deadline = Date.now() + (Number(start.expiresIn) || 900) * 1000;
+    let got = false;
+    while (Date.now() < deadline) {
+      await pause((Number(start.interval) || 5) * 1000);
+      const r = await call('POST', '/auth/github/poll', { deviceCode: start.deviceCode });
+      if (r?.pending) continue;
+      if (!r?.secret) die(EXIT.notSetUp, r?.code ?? 'login_failed', r?.message ?? 'sign-in failed', r?.next);
+      writeRecord({ key: r.secret, tenant: r.tenant, baseUrl: BASE, expiresAt: r.expiresAt, scopes: r.scopes });
+      out(`signed in as ${r.account?.login} (${r.tenant})\n  key written to ${RECORD} (mode 600)\n  expires ${r.expiresAt}`,
+          { tenant: r.tenant, expiresAt: r.expiresAt, account: r.account ?? null, keyPath: RECORD });
+      got = true;
+      break;
+    }
+    if (!got) die(EXIT.expired, 'login_timeout', 'the sign-in code expired', 'host-now login');
+    break;
+  }
   case 'connect': {
     const key = args[1];
     if (!key) die(EXIT.notSetUp, 'no_key', 'connect needs a key or link', 'host-now connect hn_live_...');
@@ -397,7 +422,8 @@ switch (cmd) {
   case undefined:
     console.log(`host-now
 
-  setup <key>                check a key and save it for this machine
+  login                      sign in with GitHub and save a key for this machine
+  setup <key>                check a key and save it (older, key-first flow)
   connect <key>              same, but pin the key to this project
   whoami                     which workspace, how many sites, key expiry
 
