@@ -238,7 +238,7 @@ Stated plainly so an agent does not spend an hour waiting for something to appea
 | Thing | Status |
 |---|---|
 | Repo / Dockerfile / container deploy | **works.** `kind:"server"` + `repo` builds and starts a container; see the three answers below. |
-| Databases (`db:true`) | **works, and is reachable from anywhere.** A Postgres container plus a TLS door on **port 443** at `<name>-db.host.abslm.nl`. `internalUrl` for the app, `externalUrl` for a laptop, CI or GUI client. |
+| Databases (`db:true`) | **works, and is reachable from anywhere.** A Postgres container with TLS on **port 443** at `<name>-db.host.abslm.nl`, holding its own publicly trusted certificate. One URL for the app and for a laptop, CI or GUI client. |
 | Environment variables or secrets | **works.** Pass `"env":{...}`; values are applied to the container and never echoed back, GET returns `<set>`. |
 | Push-to-deploy (git push rebuilds) | **works.** Public repos are polled (~60s); private repos with the App installed also get a signed push webhook. No GitHub access is required for a public repo. |
 | GitHub App login | **works**, for private repos. `host-now github` -> GitHub install screen -> installation id stored per tenant. Public repos need none of it. |
@@ -300,18 +300,16 @@ curl -sS https://api.host.abslm.nl/sites \
 The reply includes
 
 ```json
-"db": {"containerHost":"my-api-db-ausebg","port":5432,"database":"my_api","user":"app",
+"db": {"containerHost":"my-api-db-ausebg","port":443,"database":"my_api","user":"app",
        "password":"...",
-       "internalUrl":"postgresql://app:...@my-api-db-ausebg:5432/my_api",
        "externalUrl":"postgresql://app:...@my-api-db.host.abslm.nl:443/my_api?sslmode=require",
-       "externalHost":"my-api-db.host.abslm.nl"}
+       "internalUrl":"postgresql://app:...@my-api-db.host.abslm.nl:443/my_api?sslmode=require",
+       "externalHost":"my-api-db.host.abslm.nl","tlsMode":"end-to-end",
+       "certExpiresAt":"2027-03-10T12:27:17.000Z"}
 
-**`internalUrl` is for the application**: same Docker network, by container name. Put it in the
-app's environment.
-
-**`externalUrl` is for you**: a laptop, CI, DBeaver, a migration. It is an ordinary Postgres URL
-on **port 443**, so Prisma, `psql` and every GUI client accept it with no tunnel and no extra
-port. Verified end to end:
+**There is one URL, and it is the same one for the application and for you.** It is an ordinary
+Postgres URL on **port 443**, so Prisma, `psql`, DBeaver and CI accept it with no tunnel and no
+extra port:
 
 ```
 psql "postgresql://app:...@my-api-db.host.abslm.nl:443/my_api?sslmode=require"
@@ -320,16 +318,23 @@ psql "postgresql://app:...@my-api-db.host.abslm.nl:443/my_api?sslmode=require"
 
 Why 443: this box accepts only 22/80/443 inbound, and even a Docker-published port is filtered
 (measured on a database publishing `0.0.0.0:15432`). Traefik already owns 443, so a TCP router
-matches one hostname (`HostSNI`) and terminates TLS there, forwarding the plaintext Postgres
-protocol to the container over the private Docker network. The database itself never listens on
-the internet.
+matches the hostname (`HostSNI`).
 
-The certificate is a real Let's Encrypt one for that hostname, so `sslmode=verify-full` with the
-system trust store works too. `sslmode=require` encrypts without validating, which is what most
-tools default to.
+**Traefik does not decrypt it.** The router is `tls.passthrough`, and the database holds its own
+**Let's Encrypt certificate** for `<name>-db.host.abslm.nl`, issued over DNS-01 through the
+Cloudflare API and renewed by the API about thirty days before it expires. That means:
 
-Say the honest thing when handing it over: the hop from Traefik to the container is plaintext
-inside the host's private network; everything leaving the machine is TLS.
+* the bytes are encrypted *inside* the host as well, on a Docker network that unrelated projects
+  share, so nothing on the box can read a customer's database traffic;
+* every stock client validates it with no configuration: `sslmode=require` works, and
+  `sslmode=verify-full&sslrootcert=system` proves the chain against the system store;
+* `pg_hba` is `hostssl ... scram-sha-256` plus `hostnossl ... reject`, so a plaintext connection is
+  refused rather than quietly accepted.
+
+The application reaches it over 443 by the same public hostname. That is deliberate: a second,
+internal, unverified path is exactly how a "secure" setup ends up with one plaintext connection.
+The cost is honest and worth stating: the database is reachable only through Traefik, so if Traefik
+is down the app cannot reach its database either.
 
 ### 3. "How do I set environment variables (secrets) for a server site?"
 
@@ -392,9 +397,8 @@ Every command accepts `--json` for a machine-readable result and a stable exit c
   deploy yet; poll `/health` on the site hostname until it answers.
 * **Push to deploy works, so you may say so.** It takes about 60-90 seconds; the site is not
   updated the instant you push. Tell a customer to wait for it rather than redeploying by hand.
-* **Never hand out a database URL without saying where it works.** `internalUrl` reaches the
-* **Hand out the right database URL.** `internalUrl` for the application's environment,
-  `externalUrl` (port 443) for anything outside the host. Both work; do not swap them.
+* **There is one database URL.** `externalUrl` and `internalUrl` are the same string: port 443,
+  publicly trusted certificate, used by the app and by you alike.",
 * **A secret's value is never read back.** `<set>` means it is configured. Verify a secret by what
   the app does, never by fetching it.
 * **`502` on a hostname that has an app is usually a duplicate app**, not broken code.

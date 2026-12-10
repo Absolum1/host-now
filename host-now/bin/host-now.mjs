@@ -155,8 +155,7 @@ switch (cmd) {
     break;
   }
   case 'db': {
-    // The URL has to be retrievable later, not only printed once at deploy time. Two lines, because
-    // they do different jobs and swapping them is the common mistake.
+    // The URL has to be retrievable later, not only printed once at deploy time.
     const name = args[1];
     if (!name) die(EXIT.failed, 'bad_request', 'which site?', 'host-now db <name>');
     const k = keySource();
@@ -166,8 +165,7 @@ switch (cmd) {
     out(
       [
         `db url  ${db.externalUrl ?? db.internalUrl}`,
-        `app url ${db.internalUrl}`,
-        '        ^ set this one in the application environment; it never leaves the host',
+        `        ^ port 443, and TLS ends at the database itself: the certificate is ${db.tlsMode === 'end-to-end' ? 'publicly trusted, nothing to install' : 'terminated at the proxy'}`,
       ].join('\n'),
       db,
     );
@@ -253,7 +251,7 @@ switch (cmd) {
       + `  url     ${url}\n`
       + (db ? `  db      ${db.database} on ${db.containerHost}:${db.port}\n`
         + `  db url  ${db.externalUrl ?? db.internalUrl}\n`
-        + (db.externalUrl ? `  app url ${db.internalUrl}\n          ^ put this one in the app's environment, it never leaves the host\n` : '')
+        + '          ^ put this in the app environment too: the app uses the same URL, over TLS\n'
         + `  note    ${db.externalNote ?? ''}\n` : '')
       + (made.site.env ? `  env     ${Object.keys(made.site.env).join(', ')} (values not shown)\n` : '')
       + `  status  ${live ? 'live (200)' : 'NOT answering yet'}`,
