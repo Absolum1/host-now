@@ -238,7 +238,7 @@ Stated plainly so an agent does not spend an hour waiting for something to appea
 | Thing | Status |
 |---|---|
 | Repo / Dockerfile / container deploy | **works.** `kind:"server"` + `repo` builds and starts a container; see the three answers below. |
-| Databases (`db:true`) | **works, on the host only.** A Postgres container on the same network, reachable by `internalUrl` from your app. **Not reachable from your laptop or CI** (firewall allows 22/80/443 only). |
+| Databases (`db:true`) | **works, and is reachable from anywhere.** A Postgres container plus a TLS door on **port 443** at `<name>-db.host.abslm.nl`. `internalUrl` for the app, `externalUrl` for a laptop, CI or GUI client. |
 | Environment variables or secrets | **works.** Pass `"env":{...}`; values are applied to the container and never echoed back, GET returns `<set>`. |
 | Push-to-deploy (git push rebuilds) | **works.** Public repos are polled (~60s); private repos with the App installed also get a signed push webhook. No GitHub access is required for a public repo. |
 | GitHub App login | **works**, for private repos. `host-now github` -> GitHub install screen -> installation id stored per tenant. Public repos need none of it. |
@@ -303,18 +303,33 @@ The reply includes
 "db": {"containerHost":"my-api-db-ausebg","port":5432,"database":"my_api","user":"app",
        "password":"...",
        "internalUrl":"postgresql://app:...@my-api-db-ausebg:5432/my_api",
-       "externalUrl":null,
-       "externalNote":"not reachable from outside the host: ports other than 22/80/443 are filtered."}
+       "externalUrl":"postgresql://app:...@my-api-db.host.abslm.nl:443/my_api?sslmode=require",
+       "externalHost":"my-api-db.host.abslm.nl"}
+
+**`internalUrl` is for the application**: same Docker network, by container name. Put it in the
+app's environment.
+
+**`externalUrl` is for you**: a laptop, CI, DBeaver, a migration. It is an ordinary Postgres URL
+on **port 443**, so Prisma, `psql` and every GUI client accept it with no tunnel and no extra
+port. Verified end to end:
+
+```
+psql "postgresql://app:...@my-api-db.host.abslm.nl:443/my_api?sslmode=require"
+-> connected as app
 ```
 
-**`internalUrl` works from inside your application container. It does not work from your laptop,
-your CI, or another server.** Read `externalUrl`: it is `null`. Measured from outside this box,
-both `5432` and an explicitly published `15433` are dropped by the firewall, which only accepts
-22/80/443.
+Why 443: this box accepts only 22/80/443 inbound, and even a Docker-published port is filtered
+(measured on a database publishing `0.0.0.0:15432`). Traefik already owns 443, so a TCP router
+matches one hostname (`HostSNI`) and terminates TLS there, forwarding the plaintext Postgres
+protocol to the container over the private Docker network. The database itself never listens on
+the internet.
 
-So: put `internalUrl` in your app's environment and it connects. Do not hand a customer a
-connection string and imply they can dial it from anywhere. If the database has to be reachable
-from elsewhere, this product is the wrong answer and you should say so.
+The certificate is a real Let's Encrypt one for that hostname, so `sslmode=verify-full` with the
+system trust store works too. `sslmode=require` encrypts without validating, which is what most
+tools default to.
+
+Say the honest thing when handing it over: the hop from Traefik to the container is plaintext
+inside the host's private network; everything leaving the machine is TLS.
 
 ### 3. "How do I set environment variables (secrets) for a server site?"
 
@@ -377,7 +392,8 @@ Every command accepts `--json` for a machine-readable result and a stable exit c
 * **Push to deploy works, so you may say so.** It takes about 60-90 seconds; the site is not
   updated the instant you push. Tell a customer to wait for it rather than redeploying by hand.
 * **Never hand out a database URL without saying where it works.** `internalUrl` reaches the
-  database from the app container only; `externalUrl` is `null` on purpose.
+* **Hand out the right database URL.** `internalUrl` for the application's environment,
+  `externalUrl` (port 443) for anything outside the host. Both work; do not swap them.
 * **A secret's value is never read back.** `<set>` means it is configured. Verify a secret by what
   the app does, never by fetching it.
 * **`502` on a hostname that has an app is usually a duplicate app**, not broken code.

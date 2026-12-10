@@ -198,8 +198,23 @@ switch (cmd) {
     }
     const made = await call('POST', '/sites', body, key);
     if (!made.site) die(EXIT.buildFailed, made.code ?? 'deploy_failed', made.message ?? 'deploy failed', made.next ?? 'host-now status');
+    // Creating a container, building it and starting a database takes minutes, so the API records
+    // the site and provisions in the background. Wait for that to finish here rather than printing
+    // a site that has no database yet and an empty URL.
+    let site = made.site;
+    for (let i = 0; i < 60 && site.state === 'provisioning'; i += 1) {
+      await new Promise((r) => setTimeout(r, 5000));
+      // GET /sites/<name> returns the record itself, not a wrapper.
+      const polled = await call('GET', `/sites/${encodeURIComponent(name)}`, null, key);
+      if (polled && polled.name) site = polled;
+    }
+    if (site.state === 'failed') {
+      die(EXIT.buildFailed, 'provision_failed',
+        site.failReason ?? 'the origin host refused to create the site',
+        'host-now status; the build log is on the origin host');
+    }
     // 201 is not a deploy. It is a deploy when the hostname answers.
-    const url = made.deploy?.url ?? made.site.url;
+    const url = site.url ?? `https://${name}.host.abslm.nl`;
     let live = false;
     for (let attempt = 0; attempt < 20 && !live; attempt += 1) {
       await new Promise((r) => setTimeout(r, 6000));
@@ -208,11 +223,19 @@ switch (cmd) {
       // of checking the thing that was just deployed.
       live = await reachable(url + '/health') || await reachable(url + '/');
     }
-    const db = made.deploy?.db ?? null;
+    // the site record masks the password; fetch it deliberately from the one route that shows it
+    let db = site.dbInfo ?? null;
+    if (db) {
+      const full = await call('GET', `/sites/${encodeURIComponent(name)}/db`, null, key);
+      if (full && full.db) db = full.db;
+    }
     out(
-      `  site    ${made.site.name} (${made.site.kind})\n`
+      `  site    ${site.name} (${site.kind})\n`
       + `  url     ${url}\n`
-      + (db ? `  db      ${db.database} on ${db.containerHost}:${db.port}\n  db url  ${db.internalUrl}\n  note    ${db.externalNote}\n` : '')
+      + (db ? `  db      ${db.database} on ${db.containerHost}:${db.port}\n`
+        + `  db url  ${db.externalUrl ?? db.internalUrl}\n`
+        + (db.externalUrl ? `  app url ${db.internalUrl}\n          ^ put this one in the app's environment, it never leaves the host\n` : '')
+        + `  note    ${db.externalNote ?? ''}\n` : '')
       + (made.site.env ? `  env     ${Object.keys(made.site.env).join(', ')} (values not shown)\n` : '')
       + `  status  ${live ? 'live (200)' : 'NOT answering yet'}`,
       { ...made, live, url },
@@ -363,7 +386,7 @@ switch (cmd) {
 
   github                     connect a GitHub App, for deploying private repos
   web <name> <owner/repo>     deploy a repo as a running container (needs a Dockerfile)
-    --db                        also create a Postgres container; prints its internal URL
+    --db                        also create a Postgres, with a TLS door on port 443
     --port N                    the port the container listens on (default 3000)
     --env KEY=VALUE             an environment variable (repeatable; values never shown)
   publish <name> [dir]       upload a STATIC site (html/css/js/images)
@@ -373,9 +396,8 @@ switch (cmd) {
   down <name> --yes          delete the site, its container and its database
   republish                  re-upload every static site after an origin redeploy
 
-  ${'  '}A database is reachable from your application container by its internal URL, not from your
-  ${'  '}laptop: this host accepts only 22/80/443 from outside. A git push DOES rebuild: it is
-  ${'  '}picked up within about a minute, from any machine.
+  ${'  '}A database comes with two URLs. The 443 one is for your laptop, CI or a GUI client: an
+  ${'  '}ordinary postgres:// URL, no tunnel. The container-name one is for the app's environment.
 
   exit: 0 ok  1 not set up  2 unreachable  3 key rejected  4 failed  5 expired`);
     break;
