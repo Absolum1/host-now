@@ -414,8 +414,8 @@ switch (cmd) {
   down <name> --yes          delete the site, its container and its database
   republish                  re-upload every static site after an origin redeploy
 
-  ${'  '}A database comes with two URLs. The 443 one is for your laptop, CI or a GUI client: an
-  ${'  '}ordinary postgres:// URL, no tunnel. The container-name one is for the app's environment.
+  ${'  '}A database comes with ONE url, on port 443. The database holds its own publicly trusted
+  ${'  '}certificate and ends the TLS itself, so the app and your laptop use the same string.
 
   exit: 0 ok  1 not set up  2 unreachable  3 key rejected  4 failed  5 expired`);
     break;
