@@ -154,6 +154,25 @@ switch (cmd) {
     out(`${me.tenant}  ${me.sites ?? 0} site(s)  key from ${k.source}  expires ${when}`, { ...me, source: k.source });
     break;
   }
+  case 'db': {
+    // The URL has to be retrievable later, not only printed once at deploy time. Two lines, because
+    // they do different jobs and swapping them is the common mistake.
+    const name = args[1];
+    if (!name) die(EXIT.failed, 'bad_request', 'which site?', 'host-now db <name>');
+    const k = keySource();
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const r = await call('GET', `/sites/${encodeURIComponent(name)}/db`, null, k.key);
+    const db = r.db ?? {};
+    out(
+      [
+        `db url  ${db.externalUrl ?? db.internalUrl}`,
+        `app url ${db.internalUrl}`,
+        '        ^ set this one in the application environment; it never leaves the host',
+      ].join('\n'),
+      db,
+    );
+    break;
+  }
   case 'github': {
     // "Log in with GitHub App". The customer opens one URL and installs the App on the repos they
     // choose; that installation is the grant. Only needed for PRIVATE repos: a public repo deploys
@@ -392,6 +411,7 @@ switch (cmd) {
   publish <name> [dir]       upload a STATIC site (html/css/js/images)
   domain <name> [host]       attach <name>.host.abslm.nl, or [host] for your own domain
   status                     every site this key can see
+  db <name>                  the connection strings for a site's database
   stop <name>                take a site down, keeping its files
   down <name> --yes          delete the site, its container and its database
   republish                  re-upload every static site after an origin redeploy

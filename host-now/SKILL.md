@@ -364,6 +364,7 @@ code: that was a real bug here, and clearing the duplicate fixed it.
 | `connect <key>` | same, but pin the key to this project (`--workspace`) |
 | `whoami` | which workspace, how many sites, when the key expires |
 | `github` | print the URL that installs the GitHub App, for private repos |
+| `db <name>` | print both connection strings for a site's database |
 | `web <name> <owner/repo>` | build and run a repository; `--db`, `--port N`, `--env K=V` |
 | `publish <name> [dir]` | upload a static site, print the preview and live URLs |
 | `domain <name> [host]` | attach `<name>.host.abslm.nl`, or `[host]` for your own domain |
