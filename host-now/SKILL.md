@@ -336,6 +336,17 @@ internal, unverified path is exactly how a "secure" setup ends up with one plain
 The cost is honest and worth stating: the database is reachable only through Traefik, so if Traefik
 is down the app cannot reach its database either.
 
+### 2b. What a container is not allowed to be
+
+**Not a mail server, and not a way to send mail.** Ports 25, 465 and 587 are intended to be closed on
+this host; do not tell a customer they can send mail from a container here. Inbound mail is
+impossible anyway, because only 80 and 443 are routed, but outbound is a firewall question and not a
+guarantee of this product.
+
+**Every container runs under a hard ceiling.** Anonymous 256MB and 0.25 CPU; a registered tenant
+2GB and 2 CPU. A container that needs more is a conversation, not a flag: the ceiling exists because
+the host is shared, and one tenant does not get to decide how much CPU exists.
+
 ### 3. "How do I set environment variables (secrets) for a server site?"
 
 Pass an `env` object with the deploy:
