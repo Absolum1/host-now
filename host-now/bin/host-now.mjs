@@ -403,7 +403,7 @@ switch (cmd) {
 
   github                     connect a GitHub App, for deploying private repos
   web <name> <owner/repo>     deploy a repo as a running container (needs a Dockerfile)
-    --db                        also create a Postgres, with a TLS door on port 443
+    --db                        also create a Postgres, TLS on 443, its own certificate
     --port N                    the port the container listens on (default 3000)
     --env KEY=VALUE             an environment variable (repeatable; values never shown)
   publish <name> [dir]       upload a STATIC site (html/css/js/images)
