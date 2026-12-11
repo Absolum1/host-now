@@ -139,7 +139,20 @@ Then set SSL/TLS mode to **Full** and run:
 node bin/host-now.mjs domain my-site example.com
 ```
 
-The certificate is issued within about 30 seconds of the record resolving.
+This works for a static site and for a container site. The hostname is attached to whichever application
+serves that site, at that site's own port, so a container does not have to listen on 3000.
+
+One thing to know before you switch on **Full (strict)**: while the record is proxied by Cloudflare, the
+browser sees Cloudflare's certificate and the site is fine, but the **origin** can still be answering with
+Traefik's placeholder. Check the origin rather than the browser:
+
+```bash
+echo | openssl s_client -connect 63.250.54.35:443 -servername app.example.com 2>/dev/null \
+  | openssl x509 -noout -subject
+```
+
+`CN=TRAEFIK DEFAULT CERT` means the origin certificate has not been issued. Leave the mode on **Full**,
+which accepts it, and only choose Full (strict) once that command prints your hostname.
 
 Two mistakes produce the same symptom, a browser warning with `TRAEFIK DEFAULT CERT`:
 
