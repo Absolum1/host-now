@@ -141,6 +141,12 @@ switch (cmd) {
   case 'login': {
     // GitHub sign-in. The server starts a device flow, so the human types a short code at
     // github.com and this loop picks up the key. There is no password anywhere in this product.
+    //
+    // A machine that already holds a key already has a workspace. Signing in there should attach the
+    // GitHub identity to THAT workspace, not invent a second, empty one beside it; that duplicate is
+    // the single most confusing thing this product did. The server moves nothing until it has seen
+    // both halves, the key we already hold and the key the login just issued.
+    const prior = keySource();
     const start = await call('POST', '/auth/github/start');
     if (!start?.code || !start?.deviceCode)
       die(EXIT.notSetUp, start?.code ?? 'login_failed', start?.message ?? 'sign-in is unavailable', start?.next ?? 'host-now help');
@@ -154,6 +160,19 @@ switch (cmd) {
       const r = await call('POST', '/auth/github/poll', { deviceCode: start.deviceCode });
       if (r?.pending) continue;
       if (!r?.secret) die(EXIT.notSetUp, r?.code ?? 'login_failed', r?.message ?? 'sign-in failed', r?.next);
+      if (prior?.key) {
+        const claim = await call('POST', '/accounts/claim', { key: r.secret }, prior.key).catch(() => null);
+        if (claim?.tenant) {
+          // The existing key stays the one on disk: it already reaches this workspace, and the key the
+          // login issued was revoked server-side so the same person is not holding two.
+          got = true;
+          out(`signed in as ${r.account?.login}\n  attached to your workspace ${claim.tenant}`
+              + (claim.from && claim.from !== claim.tenant ? ` (was ${claim.from})` : '')
+              + `\n  key unchanged: ${prior.source === 'env' ? 'HOST_NOW_KEY' : RECORD}`,
+              { tenant: claim.tenant, account: r.account ?? null, claimed: true, from: claim.from ?? null, keyPath: RECORD });
+          break;
+        }
+      }
       writeRecord({ key: r.secret, tenant: r.tenant, baseUrl: BASE, expiresAt: r.expiresAt, scopes: r.scopes });
       out(`signed in as ${r.account?.login} (${r.tenant})\n  key written to ${RECORD} (mode 600)\n  expires ${r.expiresAt}`,
           { tenant: r.tenant, expiresAt: r.expiresAt, account: r.account ?? null, keyPath: RECORD });
