@@ -410,6 +410,17 @@ switch (cmd) {
     break;
   }
 
+  case 'deploy': {
+    // Retry a server build without inventing a commit. Also repairs a clone that failed for a
+    // reason that was never the customer's code, such as an expired installation token.
+    const k = keySource();
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now login');
+    const name = args[1] ?? siteName();
+    if (!name) die(EXIT.notSetUp, 'no_name', 'deploy needs a site name', 'host-now deploy <name>');
+    const r = await call('POST', `/sites/${name}/deploy`, {}, k.key);
+    out(`${r.site}: ${r.note ?? 'deploying'}`, r);
+    break;
+  }
   case 'status': {
     const k = keySource();
     if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
@@ -434,6 +445,7 @@ switch (cmd) {
     --env KEY=VALUE             an environment variable (repeatable; values never shown)
   publish <name> [dir]       upload a STATIC site (html/css/js/images)
   domain <name> [host]       attach <name>.host.abslm.nl, or [host] for your own domain
+  deploy <name>              rebuild a server site without a new commit
   status                     every site this key can see
   db <name>                  the connection strings for a site's database
   stop <name>                take a site down, keeping its files
