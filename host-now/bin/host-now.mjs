@@ -124,9 +124,14 @@ const siteName = () => {
 
 switch (cmd) {
   case 'setup': {
-    const key = args[1] ?? val('--key');
+    // A key on a command line lands in shell history and in `ps`. Accept it from the environment,
+    // or from stdin when something is piped in, and keep the argument only as the last resort.
+    let key = args[1] ?? val('--key') ?? process.env.HOST_NOW_KEY;
+    if (!key && !process.stdin.isTTY) {
+      try { key = readFileSync(0, 'utf8').trim(); } catch { key = undefined; }
+    }
     if (!key) die(EXIT.notSetUp, 'no_key', 'setup needs the key you were given',
-                  'host-now setup hn_live_...  (or: host-now connect hn_live_...)');
+                  'echo hn_live_... | host-now setup   (or: HOST_NOW_KEY=... host-now setup)');
     const rec = await call('GET', '/me', null, key);
     writeRecord({ key, tenant: rec.tenant, baseUrl: BASE, expiresAt: rec.expiresAt, scopes: rec.scopes });
     out(`set up as ${rec.tenant}\n  key written to ${RECORD} (mode 600)\n  scopes ${(rec.scopes ?? []).join(' ')}\n  expires ${rec.expiresAt ?? 'unknown'}`,
@@ -429,7 +434,7 @@ switch (cmd) {
     console.log(`host-now
 
   login                      sign in with GitHub and save a key for this machine
-  setup <key>                check a key and save it (older, key-first flow)
+  setup [key]                check a key and save it; reads stdin or HOST_NOW_KEY if omitted
   connect <key>              same, but pin the key to this project
   whoami                     which workspace, how many sites, key expiry
 
