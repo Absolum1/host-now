@@ -321,14 +321,15 @@ switch (cmd) {
     const ttl = val('--ttl');
     const ttlBody = ttl ? { ttlMinutes: Number(String(ttl).replace(/[^0-9.]/g, '')) } : {};
     const made = await call('POST', '/sites', { name: nameArg, kind: 'static', ...ttlBody }, k.key);
-    if (made.code === 'name_taken') {
-      // The name may belong to a different workspace, in which case the API will hide it
-      // and the upload fails as "unknown site". Say so instead of uploading into the void.
+    if (made.code === 'name_taken' || made.code === 'reserved') {
+      // Both mean "you cannot create this name". Neither means "you cannot publish to it": a name
+      // added to the reserved list after the site existed is still its owner's to update, and that
+      // is exactly the case for a site created before the list grew. Check ownership, then upload.
       const mine = await call('GET', '/sites', null, k.key);
       const owned = Array.isArray(mine) && mine.some((x) => x && x.name === nameArg);
       if (!owned)
-        die(EXIT.buildFailed, 'name_taken',
-            `${nameArg} is taken by another workspace`,
+        die(EXIT.buildFailed, made.code,
+            made.code === 'reserved' ? `${nameArg} is reserved and not yours` : `${nameArg} is taken by another workspace`,
             `pick a different name: host-now publish ${nameArg}-2 ${dirArg ?? '.'}`);
     } else if (made.code) {
       die(EXIT.buildFailed, made.code, made.message ?? 'could not create the site', made.next);
