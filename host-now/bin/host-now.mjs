@@ -437,10 +437,18 @@ switch (cmd) {
     if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
     const name = args[1] ?? siteName();
     if (!name) die(EXIT.buildFailed, 'no_name', 'which site?', 'host-now env <name> KEY=VALUE');
-    const pairs = args.slice(2).filter((a) => !a.startsWith('--'));
+    // One pass, because `--unset KEY` consumes the next argument: filtering on a leading -- let KEY
+    // through as if it were a bare KEY=VALUE, so any --unset usage failed before it reached the API.
+    const pairs = [];
     const unset = [];
-    for (let i = 0; i < args.length; i += 1) {
-      if (args[i] === '--unset' && args[i + 1]) unset.push(args[i + 1]);
+    for (let i = 2; i < args.length; i += 1) {
+      const a = args[i];
+      if (a === '--unset') {
+        if (args[i + 1]) { unset.push(args[i + 1]); i += 1; }
+        continue;
+      }
+      if (a.startsWith('--')) continue;
+      pairs.push(a);
     }
     const env = {};
     for (const p of pairs) {
