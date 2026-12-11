@@ -3,7 +3,7 @@ name: host-now
 description: Deploy a static site, or run a repository as a container with a Postgres and its own publicly trusted TLS certificate, and get the exact DNS record for your own Cloudflare. Use when asked to "deploy this site", "publish this website", "put this online", "host this for me", "deploy my API", "deploy this repo", "run this in Docker", "give me a database for this", "deploy via host-now", "make this live", "give me a URL for this site", "connect GitHub so I can deploy a private repo", "make a staging version", "why did my deploy fail", or when the user supplies a host-now key (`hn_live_...`) and wants their project deployed. Also use when asked which Cloudflare record makes a deployed site answer.
 metadata:
   author: host-now
-  version: "2.0.0"
+  version: "2.1.0"
 ---
 
 # host-now
@@ -43,7 +43,11 @@ year. A key can only touch its own workspace.
 `host-now connect <key>` is `setup` plus one difference: it writes `./.host-now/key` in the current
 project instead of the machine-wide file, so two projects can hold two different keys.
 
-`host-now login` (GitHub sign-in, no key to copy) is not open yet. When it is, it replaces `setup`.
+`host-now login` signs in with GitHub instead, and it does not replace a key you already hold: when this
+machine has one, the login **attaches the GitHub identity to that same workspace** and keeps the key
+where it is. That is what a private repository needs. It prints a short code, you enter it at
+`https://github.com/login/device`, and it finishes on its own. A machine with no key gets a new, empty
+workspace named after the login, so set the key first if someone handed you one.
 
 ## 2. Pick a shape
 
@@ -111,12 +115,13 @@ host-now down my-api --yes      # delete the site, its container and its databas
 
 ## 3. Push to deploy
 
-Once a site exists, a push to its branch redeploys it. Measured end to end on a public repo: **67
-seconds** from `git push` to the new code answering.
+Once a site exists, a push to its branch redeploys it. Measured end to end: **67 seconds** from `git
+push` to the new code answering.
 
-* **Public repo:** polled every 60 seconds. No setup.
-* **Private repo:** run `node bin/host-now.mjs github` once and install the App on the repository.
-  A push then arrives as a webhook and deploys immediately.
+* the service reads each watched repository's branch head every **60 seconds** and redeploys when it
+  moves, so the wait is up to a minute and it is the same for public and private repos;
+* a **private** repo needs `node bin/host-now.mjs github` once, so the service is allowed to read it.
+  Without that, the repository answers 404 and nothing is watched.
 
 Push-to-deploy keeps the environment and the database. It does not need a key.
 
