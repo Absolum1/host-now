@@ -469,7 +469,8 @@ switch (cmd) {
     const r = await call('POST', `/sites/${name}/env`, { env, unset }, k.key);
     if (r.code) die(EXIT.buildFailed, r.code, r.message ?? 'could not change the environment', r.next);
     const changed = [...(r.set ?? []), ...(r.unset ?? []).map((x) => `-${x}`)];
-    out(`${name}: ${changed.length ? `changed ${changed.join(', ')}` : 'no change'}\n  ${r.note ?? ''}\n  values are not echoed; host-now status shows when the new container is live`,
+    const tail = r.changed === false ? '' : '\n  values are not echoed; host-now status shows when the new container is live';
+    out(`${name}: ${changed.length ? `changed ${changed.join(', ')}` : 'no change'}\n  ${r.note ?? ''}${tail}`,
         { ...r, values: undefined });
     break;
   }
