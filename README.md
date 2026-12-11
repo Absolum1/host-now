@@ -25,6 +25,7 @@ node host-now/bin/host-now.mjs setup hn_live_...            # the key you were g
 node host-now/bin/host-now.mjs whoami
 node host-now/bin/host-now.mjs publish mysite dist          # a static site: build first
 node host-now/bin/host-now.mjs web my-api owner/repo --db   # or run a repo as a container
+node host-now/bin/host-now.mjs web my-api-staging owner/repo --branch staging   # staging copy
 node host-now/bin/host-now.mjs github                       # only for a PRIVATE repo
 ```
 
@@ -36,6 +37,9 @@ its certificate issued for you. To use your own domain, add one `A` record in yo
 ## Requirements
 
 Node.js 18 or newer. No dependencies, no install step, nothing to build.
+
+`host-now/SKILL.md` is versioned (`metadata.version`). It documents every command that
+`host-now help` lists; if the two ever disagree, the one with the older version is wrong.
 
 ## What it can and cannot do
 

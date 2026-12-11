@@ -182,7 +182,7 @@ switch (cmd) {
   case 'db': {
     // The URL has to be retrievable later, not only printed once at deploy time.
     const name = args[1];
-    if (!name) die(EXIT.failed, 'bad_request', 'which site?', 'host-now db <name>');
+    if (!name) die(EXIT.notSetUp, 'bad_request', 'which site?', 'host-now db <name>');
     const k = keySource();
     if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
     const r = await call('GET', `/sites/${encodeURIComponent(name)}/db`, null, k.key);
@@ -228,6 +228,7 @@ switch (cmd) {
     const body = { name, kind: 'server', repo };
     if (flag('--db')) body.db = true;
     if (val('--port')) body.port = Number(val('--port'));
+    if (val('--branch')) body.branch = val('--branch');
     const envPairs = [];
     args.forEach((a, n) => { if (a === '--env' && args[n + 1]) envPairs.push(args[n + 1]); });
     if (envPairs.length) {
@@ -250,10 +251,12 @@ switch (cmd) {
       const polled = await call('GET', `/sites/${encodeURIComponent(name)}`, null, key);
       if (polled && polled.name) site = polled;
     }
-    if (site.state === 'failed') {
-      die(EXIT.buildFailed, 'provision_failed',
-        site.failReason ?? 'the origin host refused to create the site',
-        'host-now status; the build log is on the origin host');
+    if (site.state === 'failed' || site.state === 'error') {
+      // 'failed' means provisioning gave up, 'error' means the build or the start did. Reporting
+      // the second one as "not answering yet" threw away the only useful sentence the API had.
+      die(EXIT.buildFailed, site.state === 'error' ? 'deploy_failed' : 'provision_failed',
+        site.failReason ?? 'the container did not start',
+        `host-now deploy ${name}   (retries the build without a new commit)`);
     }
     // 201 is not a deploy. It is a deploy when the hostname answers.
     const url = site.url ?? `https://${name}.host.abslm.nl`;
@@ -357,15 +360,6 @@ switch (cmd) {
           publicServing: Boolean(res.publicServing), hostnameAttached: attached, live });
     break;
   }
-  case 'republish': {
-    // the canonical copy lives in hosterd; this restores the origin after its own redeploy
-    const k = keySource();
-    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
-    const res = await call('POST', '/republish', {}, k.key);
-    out(`republished ${res.sites} site(s), ${res.files} files\n  repairs an origin redeploy, which keeps nothing`,
-        res);
-    break;
-  }
   case 'stop': {
     const k = keySource();
     if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
@@ -442,6 +436,7 @@ switch (cmd) {
   web <name> <owner/repo>     deploy a repo as a running container (needs a Dockerfile)
     --db                        also create a Postgres, TLS on 443, its own certificate
     --port N                    the port the container listens on (default 3000)
+    --branch NAME               deploy a branch other than the default (staging)
     --env KEY=VALUE             an environment variable (repeatable; values never shown)
   publish <name> [dir]       upload a STATIC site (html/css/js/images)
   domain <name> [host]       attach <name>.host.abslm.nl, or [host] for your own domain
@@ -450,7 +445,6 @@ switch (cmd) {
   db <name>                  the connection strings for a site's database
   stop <name>                take a site down, keeping its files
   down <name> --yes          delete the site, its container and its database
-  republish                  re-upload every static site after an origin redeploy
 
   ${'  '}A database comes with ONE url, on port 443. The database holds its own publicly trusted
   ${'  '}certificate and ends the TLS itself, so the app and your laptop use the same string.
