@@ -359,6 +359,23 @@ guarantee of this product.
 2GB and 2 CPU. A container that needs more is a conversation, not a flag: the ceiling exists because
 the host is shared, and one tenant does not get to decide how much CPU exists.
 
+### 2c. When a deploy fails, retry it
+
+`host-now deploy <name>` re-runs the build without needing a new commit. It also refreshes the clone
+credential first, so it repairs the failures that are never the customer's code.
+
+Read the build log before calling anything "broken". On 2026-12-11 `linqyou-app` returned 502 and had
+been "deploying" for hours: the Docker build had **succeeded**, and the failure was further down, in
+the deploy step. A 502 is the running site, not the build.
+
+The two non-code failures worth recognising:
+
+* **`remote: Invalid username or token`.** A private repo is cloned with a GitHub App installation
+  token, and those expire after one hour. Every deploy now mints a fresh one; `host-now deploy`
+  retries a build that failed while holding an expired one.
+* **A site stuck at `deploying` while it serves.** That was a real bug, fixed: the state now settles
+  to `live` or `error` once the platform finishes, and `commit` is recorded for private repos too.
+
 ### 3. "How do I set environment variables (secrets) for a server site?"
 
 Pass an `env` object with the deploy:
