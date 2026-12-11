@@ -429,6 +429,43 @@ switch (cmd) {
     break;
   }
 
+  case 'env': {
+    // Changing a variable on a site that is already running. This exists because the alternative was
+    // `down` and `web` again, and `down` takes the database with it: one new secret cost the customer
+    // their data, their hostnames and a rebuild. A value never goes on the command line here.
+    const k = keySource();
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    const name = args[1] ?? siteName();
+    if (!name) die(EXIT.buildFailed, 'no_name', 'which site?', 'host-now env <name> KEY=VALUE');
+    const pairs = args.slice(2).filter((a) => !a.startsWith('--'));
+    const unset = [];
+    for (let i = 0; i < args.length; i += 1) {
+      if (args[i] === '--unset' && args[i + 1]) unset.push(args[i + 1]);
+    }
+    const env = {};
+    for (const p of pairs) {
+      const at = p.indexOf('=');
+      if (at < 1) die(EXIT.buildFailed, 'bad_request', `${p} is not KEY=VALUE`, 'host-now env <name> KEY=VALUE');
+      env[p.slice(0, at)] = p.slice(at + 1);
+    }
+    if (!pairs.length && !unset.length)
+      die(EXIT.buildFailed, 'bad_request', 'nothing to change',
+        'host-now env <name> KEY=VALUE   or   host-now env <name> --unset KEY');
+    // A value on argv is visible in `ps` and in shell history, so accept it from a pipe as well:
+    //   printf '%s' "$SECRET" | host-now env my-api STRIPE_SECRET_KEY=-
+    for (const key of Object.keys(env)) {
+      if (env[key] === '-' && !process.stdin.isTTY) {
+        try { env[key] = readFileSync(0, 'utf8').replace(/\n$/, ''); } catch { /* keep the dash */ }
+      }
+    }
+    const r = await call('POST', `/sites/${name}/env`, { env, unset }, k.key);
+    if (r.code) die(EXIT.buildFailed, r.code, r.message ?? 'could not change the environment', r.next);
+    const changed = [...(r.set ?? []), ...(r.unset ?? []).map((x) => `-${x}`)];
+    out(`${name}: ${changed.length ? `changed ${changed.join(', ')}` : 'no change'}\n  ${r.note ?? ''}\n  values are not echoed; host-now status shows when the new container is live`,
+        { ...r, values: undefined });
+    break;
+  }
+
   case 'deploy': {
     // Retry a server build without inventing a commit. Also repairs a clone that failed for a
     // reason that was never the customer's code, such as an expired installation token.
@@ -465,6 +502,8 @@ switch (cmd) {
     --env KEY=VALUE             an environment variable (repeatable; values never shown)
   publish <name> [dir]       upload a STATIC site (html/css/js/images)
   domain <name> [host]       attach <name>.host.abslm.nl, or [host] for your own domain
+  env <name> KEY=VALUE       change an environment variable and redeploy, keeping the database
+    --unset KEY                remove one;  KEY=- reads the value from stdin instead of argv
   deploy <name>              rebuild a server site without a new commit
   status                     every site this key can see
   db <name>                  the connection strings for a site's database
