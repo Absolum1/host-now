@@ -113,6 +113,19 @@ host-now stop my-api            # take it offline, keep the files and the databa
 host-now down my-api --yes      # delete the site, its container and its database
 ```
 
+### Change a variable without deleting anything
+
+```bash
+host-now env my-api STRIPE_WEBHOOK_SECRET=whsec_...          # set or replace
+printf '%s' "$SECRET" | host-now env my-api STRIPE_SECRET_KEY=-   # value from stdin, not argv
+host-now env my-api --unset OLD_FLAG                          # remove one
+```
+
+It merges into the site's stored block, keeps `DATABASE_URL` from the site's own database, and rebuilds
+the container. The database, its data and every hostname stay exactly as they are, which is the whole
+point: **never** use `down` followed by `web` to change a variable, because `down` deletes the database and
+forgets a custom hostname. The command prints variable names, never values.
+
 ## 3. Push to deploy
 
 Once a site exists, a push to its branch redeploys it. Measured end to end: **67 seconds** from `git
