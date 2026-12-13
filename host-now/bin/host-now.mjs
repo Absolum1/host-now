@@ -25,6 +25,8 @@ const val = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : un
 const asJson = flag('--json');
 
 const EXIT = { ok: 0, notSetUp: 1, unreachable: 2, keyRejected: 3, buildFailed: 4, expired: 5 };
+// Keys are handed out by a person during the private beta, so "no key" ends with a way to get one.
+const INVITE = process.env.HOST_NOW_INVITE ?? 'https://wa.absolum.nl';
 const die = (code, name, message, next) => {
   const body = { code: name, message, next };
   if (asJson) console.log(JSON.stringify(body));
@@ -131,7 +133,7 @@ switch (cmd) {
       try { key = readFileSync(0, 'utf8').trim(); } catch { key = undefined; }
     }
     if (!key) die(EXIT.notSetUp, 'no_key', 'setup needs the key you were given',
-                  'echo hn_live_... | host-now setup   (or: HOST_NOW_KEY=... host-now setup)');
+                  `echo hn_live_... | host-now setup   (no key yet? ${INVITE})`);
     const rec = await call('GET', '/me', null, key);
     writeRecord({ key, tenant: rec.tenant, baseUrl: BASE, expiresAt: rec.expiresAt, scopes: rec.scopes });
     out(`set up as ${rec.tenant}\n  key written to ${RECORD} (mode 600)\n  scopes ${(rec.scopes ?? []).join(' ')}\n  expires ${rec.expiresAt ?? 'unknown'}`,
@@ -197,7 +199,7 @@ switch (cmd) {
   }
   case 'whoami': {
     const k = keySource();
-    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', `host-now setup, or ask for one: ${INVITE}`);
     const me = await call('GET', '/me', null, k.key);
     const when = me.expiresAt ? String(me.expiresAt).slice(0, 10) : 'unknown';
     out(`${me.tenant}  ${me.sites ?? 0} site(s)  key from ${k.source}  expires ${when}`, { ...me, source: k.source });
@@ -208,7 +210,7 @@ switch (cmd) {
     const name = args[1];
     if (!name) die(EXIT.notSetUp, 'bad_request', 'which site?', 'host-now db <name>');
     const k = keySource();
-    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', `host-now setup, or ask for one: ${INVITE}`);
     const r = await call('GET', `/sites/${encodeURIComponent(name)}/db`, null, k.key);
     const db = r.db ?? {};
     out(
@@ -225,7 +227,7 @@ switch (cmd) {
     // choose; that installation is the grant. Only needed for PRIVATE repos: a public repo deploys
     // with no credential at all, so this must never be a wall in front of every deploy.
     const src = keySource();
-    if (!src) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    if (!src) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', `host-now setup, or ask for one: ${INVITE}`);
     const base = process.env.HOST_NOW_BASE ?? 'https://api.host.abslm.nl';
     const link = `${base}/github/connect?key=${encodeURIComponent(src.key)}`;
     out(
@@ -242,7 +244,7 @@ switch (cmd) {
     // Deploy a repository as a running container. The server clones and builds it; nothing is
     // uploaded and no image is pushed, so there is no registry step to get wrong.
     const src = keySource();
-    if (!src) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    if (!src) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', `host-now setup, or ask for one: ${INVITE}`);
     const key = src.key;
     const name = args[1];
     const repo = args[2];
@@ -314,7 +316,7 @@ switch (cmd) {
   }
   case 'publish': {
     const k = keySource();
-    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', `host-now setup, or ask for one: ${INVITE}`);
     const isDir = (p) => Boolean(p) && existsSync(p) && statSync(p).isDirectory();
     const dirArg = isDir(args[2]) ? args[2] : isDir(args[1]) ? args[1] : null;
     const root = dirArg ?? process.cwd();
@@ -387,7 +389,7 @@ switch (cmd) {
   }
   case 'stop': {
     const k = keySource();
-    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', `host-now setup, or ask for one: ${INVITE}`);
     const name = args[1];
     if (!name) die(EXIT.notSetUp, 'no_site', 'stop needs a site name', 'host-now status');
     const site = await call('POST', `/sites/${name}/stop`, {}, k.key);
@@ -398,7 +400,7 @@ switch (cmd) {
     // stop keeps the container and the volume so a site can be turned back on. down is the
     // destructive one: the record, the container and the database all go.
     const src = keySource();
-    if (!src) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    if (!src) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', `host-now setup, or ask for one: ${INVITE}`);
     const name = args[1];
     if (!name) die(EXIT.notSetUp, 'no_site', 'down needs a site name', 'host-now status');
     if (!flag('--yes')) {
@@ -413,7 +415,7 @@ switch (cmd) {
   }
   case 'domain': {
     const k = keySource();
-    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', `host-now setup, or ask for one: ${INVITE}`);
     const name = args[1] ?? siteName();
     if (!name) die(EXIT.buildFailed, 'no_name', 'which site?', 'host-now domain <name>');
     // No argument attaches <name>.host.abslm.nl (it is derived, so ?host= would be a 400).
@@ -434,7 +436,7 @@ switch (cmd) {
     // `down` and `web` again, and `down` takes the database with it: one new secret cost the customer
     // their data, their hostnames and a rebuild. A value never goes on the command line here.
     const k = keySource();
-    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', `host-now setup, or ask for one: ${INVITE}`);
     const name = args[1] ?? siteName();
     if (!name) die(EXIT.buildFailed, 'no_name', 'which site?', 'host-now env <name> KEY=VALUE');
     // One pass, because `--unset KEY` consumes the next argument: filtering on a leading -- let KEY
@@ -479,7 +481,7 @@ switch (cmd) {
     // Retry a server build without inventing a commit. Also repairs a clone that failed for a
     // reason that was never the customer's code, such as an expired installation token.
     const k = keySource();
-    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now login');
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', `host-now login, or ask for one: ${INVITE}`);
     const name = args[1] ?? siteName();
     if (!name) die(EXIT.notSetUp, 'no_name', 'deploy needs a site name', 'host-now deploy <name>');
     const r = await call('POST', `/sites/${name}/deploy`, {}, k.key);
@@ -488,7 +490,7 @@ switch (cmd) {
   }
   case 'status': {
     const k = keySource();
-    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', 'host-now setup');
+    if (!k) die(EXIT.notSetUp, 'not_set_up', 'no key on this machine', `host-now setup, or ask for one: ${INVITE}`);
     const list = await call('GET', '/sites', null, k.key);
     if (!list.length) { out('no sites yet', []); break; }
     out(list.map((s) => `${s.state.padEnd(8)} ${s.url}`).join('\n'), list);
